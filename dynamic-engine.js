@@ -49,6 +49,13 @@
   // Media-aware Auto-Contrast: text whose ancestors are all transparent is hit-tested to find what is
   // painted beneath it (layout is clean during the read phase, so this costs no forced reflow)
   const MAX_HIT_TESTS = 150;
+  // White labels on vivid accents (prefersWhiteText): accents up to this luminance carry white at 3:1 or more
+  const WHITE_TEXT_ACCENT_MAX_LUMINANCE = 0.3;
+  const ACCENT_MIN_CHROMA = 96;
+  // Largest box (and ancestor distance) whose background is darkened behind white text: badges and buttons
+  const CHIP_MAX_WIDTH = 360;
+  const CHIP_MAX_HEIGHT = 72;
+  const CHIP_MAX_DEPTH = 5;
   const MEDIA_TAGS = new Set(["IMG", "VIDEO", "CANVAS", "PICTURE", "IFRAME", "EMBED", "OBJECT", "IMAGE"]);
   const MEDIA_UNDER = Object.freeze({ media: true });
   // Player chrome (YouTube controls, inline hover previews) is drawn over video: never recolor it.
@@ -839,6 +846,7 @@
         for (const el of root.querySelectorAll("[style]")) targets.push(el);
       }
 
+      const brandShapes = new Map();
       let count = 0;
       for (const el of targets) {
         if (count >= MAX_INLINE_SCAN) break;
@@ -869,7 +877,13 @@
           // Never transform our own output twice (refreshes re-visit the same subtree; a twice-mapped
           // color can flip back, e.g. a white tint becoming dark again)
           if (saved && saved.written === val) continue;
-          const next = colorEngine.transformValueColors(val, role, targetTheme, cssOpts());
+          const isSvgPaint = el.namespaceURI === SVG_NS && (prop === "fill" || prop === "stroke");
+          const keepBrand =
+            isSvgPaint &&
+            ((/url\(/i.test(val) && isOnBrandShape(el, brandShapes)) ||
+              isGlyphOnBrandShape(el, val, brandShapes));
+          const opts = SVG_COLOR_ATTRS.includes(prop) ? colorEngine.paintOpts(cssOpts()) : cssOpts();
+          const next = keepBrand ? val : colorEngine.transformValueColors(val, role, targetTheme, opts);
           if (next !== val) {
             const priority =
               typeof el.style.getPropertyPriority === "function"
@@ -896,6 +910,48 @@
             propMap.delete(prop);
             if (propMap.size === 0) savedInlineProps.delete(el);
           }
+        }
+        // Custom properties defined inline (Instagram's chat widget sets its dark palette with
+        // style="--ig-primary-background: 33, 35, 40"). Our own --dark-inverter-* variants are never sources.
+        const customNames = [];
+        for (let i = 0; i < el.style.length; i++) {
+          const name = el.style[i];
+          if (name.startsWith("--") && !name.startsWith("--dark-inverter-")) customNames.push(name);
+        }
+        for (const name of customNames) {
+          const val = el.style.getPropertyValue(name);
+          const saved = propMap ? propMap.get(name) : null;
+          if (saved && saved.written === val) continue;
+          const pairs = colorEngine.transformCustomProperty(name, val.trim(), targetTheme, cssOpts());
+          if (!pairs) {
+            if (saved) {
+              propMap.delete(name);
+              if (propMap.size === 0) savedInlineProps.delete(el);
+            }
+            continue;
+          }
+          const priority = typeof el.style.getPropertyPriority === "function" ? el.style.getPropertyPriority(name) : "";
+          if (!propMap) {
+            propMap = new Map();
+            savedInlineProps.set(el, propMap);
+          }
+          for (const [prop, next] of pairs) {
+            const prev = propMap.get(prop);
+            el.style.setProperty(prop, next, priority);
+            const written = el.style.getPropertyValue(prop);
+            if (prop !== name) {
+              // A per-role variant the page never had: removed again on restore
+              if (prev) prev.written = written;
+              else propMap.set(prop, { hadVal: false, written });
+            } else if (prev) {
+              prev.value = val;
+              prev.priority = priority;
+              prev.written = written;
+            } else {
+              propMap.set(prop, { hadVal: true, value: val, priority, written });
+            }
+          }
+          changed = true;
         }
         if (changed) {
           count++;
@@ -941,13 +997,6 @@
       }
     }
 
-    function isSaturatedColor(value) {
-      const c = colorEngine.parseColor(value);
-      if (!c || c.a === 0) return false;
-      const { s, l } = colorEngine.rgbToHsl(c.r, c.g, c.b);
-      return s >= 0.35 && l > 0.15 && l < 0.85;
-    }
-
     /** Icons/glyphs (small side <= 40px, or not laid out, e.g. sprite <symbol>s) use the text role. */
     function isIconLikeSvg(el, sizeCache) {
       const owner = (typeof el.closest === "function" && el.closest("svg")) || el;
@@ -963,6 +1012,139 @@
       }
       sizeCache.set(owner, iconLike);
       return iconLike;
+    }
+
+    /** Collects saturated brand shapes inside one <svg> (attribute or inline fill). */
+    function getBrandShapes(owner, cache) {
+      let shapes = cache.get(owner);
+      if (shapes) return shapes;
+      shapes = [];
+      try {
+        for (const s of owner.querySelectorAll('[fill], [style*="fill"]')) {
+          const raw = s.getAttribute("fill") || (s.style && s.style.fill) || "";
+          const sc = colorEngine.parseColor(raw);
+          if (sc && sc.a >= 0.9 && colorEngine.isSaturatedColor(sc)) shapes.push(s);
+          if (shapes.length >= 8) break;
+        }
+      } catch {
+        // Keep empty
+      }
+      cache.set(owner, shapes);
+      return shapes;
+    }
+
+    /** True when el is painted over a saturated brand shape of the same <svg> (document order + bbox). */
+    function isOnBrandShape(el, cache) {
+      const owner = typeof el.closest === "function" ? el.closest("svg") : null;
+      if (!owner) return false;
+      const shapes = getBrandShapes(owner, cache);
+      if (shapes.length === 0) return false;
+      let r;
+      try {
+        r = el.getBoundingClientRect();
+      } catch {
+        return false;
+      }
+      if (!r || r.width <= 0 || r.height <= 0) return false;
+      for (const s of shapes) {
+        if (s === el || s.contains(el)) continue;
+        // Painted underneath: the shape comes first in document order (4 = DOCUMENT_POSITION_FOLLOWING)
+        if (!(s.compareDocumentPosition(el) & 4)) continue;
+        const b = s.getBoundingClientRect();
+        if (!b || b.width <= 0 || b.height <= 0) continue;
+        if (r.left >= b.left - 1 && r.right <= b.right + 1 && r.top >= b.top - 1 && r.bottom <= b.bottom + 1) return true;
+      }
+      return false;
+    }
+
+    /**
+     * A neutral glyph painted over a saturated shape of the same icon (YouTube's white play triangle on its red
+     * rectangle, a white check on a blue badge) contrasts with that shape, not with the page: it keeps its color
+     * in both themes. Only SVGs that hold a saturated fill pay for the (read-phase) geometry check.
+     */
+    function isGlyphOnBrandShape(el, value, cache) {
+      const c = colorEngine.parseColor(value);
+      if (!c || colorEngine.isSaturatedColor(c)) return false; // saturated paint already keeps its color
+      return isOnBrandShape(el, cache);
+    }
+
+    function extractSvgUrlRef(val) {
+      if (!val) return null;
+      const m = /url\(\s*["']?#([^)"'\s]+)["']?\s*\)/i.exec(val);
+      return m ? m[1] : null;
+    }
+
+    /** Gradient IDs in owner whose shapes sit solely on a saturated brand shape (including href inheritance). */
+    function getBrandGradientIds(owner, brandShapes, gradCache) {
+      let ids = gradCache.get(owner);
+      if (ids) return ids;
+      ids = new Set();
+      if (getBrandShapes(owner, brandShapes).length === 0) {
+        gradCache.set(owner, ids);
+        return ids;
+      }
+      try {
+        const grads = owner.querySelectorAll("linearGradient[id], radialGradient[id]");
+        if (grads.length === 0) {
+          gradCache.set(owner, ids);
+          return ids;
+        }
+        const parentOf = new Map();
+        for (const g of grads) {
+          const href =
+            g.getAttribute("href") ||
+            (typeof g.getAttributeNS === "function" ? g.getAttributeNS("http://www.w3.org/1999/xlink", "href") : "") ||
+            g.getAttribute("xlink:href") ||
+            "";
+          if (href && href[0] === "#") parentOf.set(g.id, href.slice(1));
+        }
+        const usedOnBrand = new Set();
+        const usedOutsideBrand = new Set();
+        for (const shape of owner.querySelectorAll('[fill*="url("], [stroke*="url("], [style*="url("]')) {
+          const onBrand = isOnBrandShape(shape, brandShapes);
+          const refs = [
+            shape.getAttribute("fill"),
+            shape.getAttribute("stroke"),
+            shape.style && shape.style.fill,
+            shape.style && shape.style.stroke,
+          ];
+          for (const raw of refs) {
+            const id = extractSvgUrlRef(raw);
+            if (!id) continue;
+            if (onBrand) usedOnBrand.add(id);
+            else usedOutsideBrand.add(id);
+          }
+        }
+        for (let step = 0; step < 8; step++) {
+          let grew = false;
+          for (const id of Array.from(usedOnBrand)) {
+            const p = parentOf.get(id);
+            if (p && !usedOnBrand.has(p)) { usedOnBrand.add(p); grew = true; }
+          }
+          for (const id of Array.from(usedOutsideBrand)) {
+            const p = parentOf.get(id);
+            if (p && !usedOutsideBrand.has(p)) { usedOutsideBrand.add(p); grew = true; }
+          }
+          if (!grew) break;
+        }
+        for (const id of usedOnBrand) {
+          if (!usedOutsideBrand.has(id)) ids.add(id);
+        }
+      } catch {
+        // Keep empty
+      }
+      gradCache.set(owner, ids);
+      return ids;
+    }
+
+    /** Neutral stops in a gradient painted over a saturated brand shape (Snoo's white face / dark mouth) stay authored. */
+    function isStopOnBrandGradient(el, value, brandShapes, gradCache) {
+      if (!el.tagName || el.tagName.toLowerCase() !== "stop") return false;
+      const c = colorEngine.parseColor(value);
+      if (!c || colorEngine.isSaturatedColor(c)) return false;
+      const grad = typeof el.closest === "function" ? el.closest("linearGradient[id], radialGradient[id]") : null;
+      const owner = grad && typeof grad.closest === "function" ? grad.closest("svg") : null;
+      return Boolean(owner && getBrandGradientIds(owner, brandShapes, gradCache).has(grad.id));
     }
 
     /** The document gets the SVG rules from the base style; shadow roots need their own copy. */
@@ -1032,7 +1214,10 @@
       if (targets.length === 0) return;
 
       const sizeCache = new Map();
+      const brandShapes = new Map();
+      const brandGrads = new Map();
       const writes = [];
+      const paint = colorEngine.paintOpts(cssOpts());
       for (const el of targets) {
         if (!el || el.namespaceURI !== SVG_NS) continue;
         if (isProtectedElement(el) || isInlineIgnored(el)) {
@@ -1050,12 +1235,13 @@
           }
           const lower = value.toLowerCase();
           let next = null;
-          if (value && !SVG_SKIP_VALUES.has(lower) && !lower.startsWith("url(") && !lower.startsWith("var(")) {
-            let role = svgRoleFor(attr, isIconLikeSvg(el, sizeCache));
-            // Saturated fills in icons are brand/status colors (YouTube's red play button): they only need
-            // non-text contrast (WCAG 1.4.11, 3:1), not the text level, or red turns pink.
-            if (role === "text" && isSaturatedColor(value)) role = "ring";
-            const out = colorEngine.transformValueColors(value, role, targetTheme, cssOpts());
+          if (value && !SVG_SKIP_VALUES.has(lower) && !lower.startsWith("url(") && !lower.startsWith("var(") &&
+              !((attr === "fill" || attr === "stroke") && isGlyphOnBrandShape(el, value, brandShapes)) &&
+              !(attr === "stop-color" && isStopOnBrandGradient(el, value, brandShapes, brandGrads))) {
+            // Saturated colors take the "ring" (3:1) role in every paint attribute and SVG size (see
+            // isSaturatedColor in color-engine.js): logo gradients' stop-colors and artwork keep their colors too
+            const role = svgRoleFor(attr, isIconLikeSvg(el, sizeCache));
+            const out = colorEngine.transformValueColors(value, role, targetTheme, paint);
             if (out && out !== value) next = out;
           }
           if (next !== null) writes.push({ el, attr, src, next });
@@ -1097,7 +1283,12 @@
       savedInlineProps.clear();
     }
 
-    function getEffectiveBackground(el, hitBudget) {
+    /**
+     * The color painted behind el's text. info (optional) receives { owner, depth }: the element whose opaque
+     * background that is (an ancestor `depth` levels up, or a surface found by hit-testing), when nothing
+     * translucent sits in between; owner is null otherwise.
+     */
+    function getEffectiveBackground(el, hitBudget, info) {
       const canvas =
         targetTheme === "light"
           ? { r: 250, g: 250, b: 250, a: 1 }
@@ -1105,8 +1296,14 @@
       const layers = [];
       let cur = el;
       let base = canvas;
+      let baseOwner = null;
+      let depth = 0;
       let accumulatedAlpha = 0;
       let foundNonRootSurface = false;
+      if (info) {
+        info.owner = null;
+        info.depth = 0;
+      }
 
       while (cur && cur.nodeType === 1) {
         const isRootEl = cur === d.body || cur === d.documentElement;
@@ -1121,6 +1318,7 @@
           if (parsed && parsed.a > 0) {
             if (parsed.a >= 0.99) {
               base = { r: parsed.r, g: parsed.g, b: parsed.b, a: 1 };
+              if (!isRootEl) baseOwner = cur;
               accumulatedAlpha = 1;
               if (!isRootEl) foundNonRootSurface = true;
               break;
@@ -1142,17 +1340,27 @@
         cur =
           cur.parentElement ||
           (typeof cur.getRootNode === "function" ? cur.getRootNode().host || null : null);
+        depth++;
       }
 
       // No non-root ancestor painted an opaque surface (only transparent boxes down to body/html):
       // something that is NOT an ancestor may be painted under the text (thumbnail titles over images,
       // captions over video, positioned cards). Hit-test once.
       if (!foundNonRootSurface && hitBudget && hitBudget.left > 0) {
-        const under = probeSurfaceUnder(el, hitBudget);
+        const hit = {};
+        const under = probeSurfaceUnder(el, hitBudget, hit);
         if (under === MEDIA_UNDER) return null;
-        if (under) base = under;
+        if (under) {
+          base = under;
+          baseOwner = hit.owner || null;
+          depth = 0; // not an ancestor
+        }
       }
 
+      if (info && layers.length === 0) {
+        info.owner = baseOwner;
+        info.depth = depth;
+      }
       let result = base;
       for (let i = layers.length - 1; i >= 0; i--) {
         result = compositeOver(layers[i], result);
@@ -1165,7 +1373,7 @@
      * a url() background (contrast against pixels is unknowable: leave the text alone), the color of
      * the first opaque non-ancestor surface, or null when nothing useful was found.
      */
-    function probeSurfaceUnder(el, hitBudget) {
+    function probeSurfaceUnder(el, hitBudget, info) {
       if (typeof el.getBoundingClientRect !== "function") return null;
       const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : d;
       const probeRoot =
@@ -1206,7 +1414,10 @@
         }
         if (cs.backgroundImage && cs.backgroundImage.indexOf("url(") !== -1) return MEDIA_UNDER;
         const bg = colorEngine.parseColor(cs.backgroundColor);
-        if (bg && bg.a >= 0.99) return { r: bg.r, g: bg.g, b: bg.b, a: 1 };
+        if (bg && bg.a >= 0.99) {
+          if (info) info.owner = below;
+          return { r: bg.r, g: bg.g, b: bg.b, a: 1 };
+        }
       }
       return null;
     }
@@ -1279,6 +1490,77 @@
         restoreContrastForElement(el);
       }
       savedContrastColors.clear();
+    }
+
+    /**
+     * Dark neutral text on a vivid accent dark enough to carry white text (WCAG non-text level, 3:1): badges and
+     * buttons are drawn with white labels natively (Reddit's orange badge, YouTube's red one). On a dark site in
+     * Light mode the label was white and our text rule turned it dark; it goes back to white here.
+     */
+    function prefersWhiteText(fg, bg) {
+      if (!fg || !bg || fg.a < 0.9) return false;
+      if (Math.max(fg.r, fg.g, fg.b) - Math.min(fg.r, fg.g, fg.b) >= 24) return false; // colored text: keep
+      if (colorEngine.relativeLuminance(fg.r, fg.g, fg.b) > 0.05) return false;
+      const { s } = colorEngine.rgbToHsl(bg.r, bg.g, bg.b);
+      if (s < 0.5 || Math.max(bg.r, bg.g, bg.b) - Math.min(bg.r, bg.g, bg.b) < ACCENT_MIN_CHROMA) return false;
+      return colorEngine.relativeLuminance(bg.r, bg.g, bg.b) <= WHITE_TEXT_ACCENT_MAX_LUMINANCE;
+    }
+
+    /**
+     * The element whose background may be darkened behind white text: el itself when it paints an opaque
+     * background, else the badge/button-sized box painting it (Reddit's badge holds its number in an inner
+     * element). Never a page-sized surface.
+     */
+    function accentSurface(el, cs, bgInfo) {
+      const own = colorEngine.parseColor(cs.backgroundColor);
+      if (own && own.a >= 0.99) return el;
+      const owner = bgInfo && bgInfo.owner;
+      if (!owner || owner === d.body || owner === d.documentElement || isProtectedElement(owner)) return null;
+      if (bgInfo.depth > CHIP_MAX_DEPTH) return null;
+      try {
+        const r = owner.getBoundingClientRect();
+        if (!r || r.width <= 0 || r.height <= 0 || r.width > CHIP_MAX_WIDTH || r.height > CHIP_MAX_HEIGHT) return null;
+      } catch {
+        return null;
+      }
+      return owner;
+    }
+
+    /** Writes that put white text on a vivid accent (darkening the accent when needed), or null. */
+    function planWhiteOnAccent(el, cs, isInput, bg, bgInfo, target) {
+      const white = { r: 255, g: 255, b: 255, a: 1 };
+      const formatted = colorEngine.formatColor(white);
+      if (colorEngine.effectiveContrast(white, bg) >= target) return [{ el, isInput, formatted, formattedBg: null }];
+      if (isInput) return null;
+      const surface = accentSurface(el, cs, bgInfo);
+      if (!surface) return null;
+      const darker = colorEngine.ensureContrast(bg, white, target); // same hue, lower lightness
+      if (colorEngine.effectiveContrast(white, darker) < target) return null;
+      const formattedBg = colorEngine.formatColor(darker);
+      if (surface === el) return [{ el, isInput, formatted, formattedBg }];
+      return [{ el, isInput, formatted, formattedBg: null }, { el: surface, bgOnly: true, formattedBg }];
+    }
+
+    /**
+     * Text that cannot reach the target on its element's own opaque background moves that background (same
+     * hue) instead. Both ways are tried, keeping the text's polarity (background moves away from it) or flipping
+     * the text (background moves the other way), and the smaller background change wins: YouTube's red badge
+     * becomes a deeper red behind white text instead of pink behind black text.
+     */
+    function nudgeOwnBackground(fg, fixed, ownBg, target) {
+      const lum = (c) => colorEngine.relativeLuminance(c.r, c.g, c.b);
+      const fixedOnBg = colorEngine.compositeOver(fixed, ownBg);
+      const opposite = lum(fixedOnBg) < lum(ownBg) ? { r: 255, g: 255, b: 255, a: 1 } : { r: 0, g: 0, b: 0, a: 1 };
+      const bgL = colorEngine.rgbToHsl(ownBg.r, ownBg.g, ownBg.b).l;
+      let best = null;
+      for (const anchor of [fixedOnBg, opposite]) {
+        const bg = colorEngine.ensureContrast(ownBg, anchor, target);
+        const text = colorEngine.ensureContrast(fg, bg, target);
+        if (colorEngine.effectiveContrast(text, bg) < target) continue;
+        const delta = Math.abs(colorEngine.rgbToHsl(bg.r, bg.g, bg.b).l - bgL);
+        if (!best || delta < best.delta) best = { bg, text, delta };
+      }
+      return best;
     }
 
     /**
@@ -1378,7 +1660,8 @@
         if (!fg || fg.a < 0.2) continue;
 
         checked++;
-        let bg = getEffectiveBackground(el);
+        let bgInfo = {};
+        let bg = getEffectiveBackground(el, null, bgInfo);
         if (!bg) continue;
         // WCAG 1.4.3 / 1.4.6: large text (>= 24px, or >= 18.66px bold) has a lower threshold.
         // Elements picked with "High contrast" enforce at least AAA clarity even if the page guard is Off/AA.
@@ -1392,14 +1675,23 @@
         if (target <= 0) continue;
         // Measure translucent text as rendered (composited over its background)
         let ratio = colorEngine.effectiveContrast(fg, bg);
-        if (ratio >= target) continue;
+        if (ratio >= target && !prefersWhiteText(fg, bg)) continue;
         // Failing text over a fully transparent ancestor chain: check what is really painted under it
         // (image/video -> leave alone; a positioned card -> measure against it). Capped per pass.
-        if (hitBudget.left > 0) {
-          bg = getEffectiveBackground(el, hitBudget);
+        if (ratio < target && hitBudget.left > 0) {
+          bgInfo = {};
+          bg = getEffectiveBackground(el, hitBudget, bgInfo);
           if (!bg) continue;
           ratio = colorEngine.effectiveContrast(fg, bg);
-          if (ratio >= target) continue;
+          if (ratio >= target && !prefersWhiteText(fg, bg)) continue;
+        }
+        if (prefersWhiteText(fg, bg)) {
+          const plan = planWhiteOnAccent(el, cs, isInput, bg, bgInfo, target);
+          if (plan) {
+            pendingWrites.push(...plan);
+            continue;
+          }
+          if (ratio >= target) continue; // white can't make it here: the readable dark text stays
         }
 
         const fixed = colorEngine.ensureContrast(fg, bg, target);
@@ -1411,11 +1703,10 @@
           // background's lightness (same hue) until the recolored text meets the target.
           const ownBg = colorEngine.parseColor(cs.backgroundColor);
           if (ownBg && ownBg.a >= 0.99 && !isInput) {
-            const nudged = colorEngine.ensureContrast(ownBg, colorEngine.compositeOver(fixed, ownBg), target);
-            const textOnNudged = colorEngine.ensureContrast(fg, nudged, target);
-            if (colorEngine.effectiveContrast(textOnNudged, nudged) >= target) {
-              formattedBg = colorEngine.formatColor(nudged);
-              pendingWrites.push({ el, isInput, formatted: colorEngine.formatColor(textOnNudged), formattedBg });
+            const nudge = nudgeOwnBackground(fg, fixed, ownBg, target);
+            if (nudge) {
+              formattedBg = colorEngine.formatColor(nudge.bg);
+              pendingWrites.push({ el, isInput, formatted: colorEngine.formatColor(nudge.text), formattedBg });
               continue;
             }
           }
@@ -1425,7 +1716,15 @@
       }
 
       // Batched WRITE phase
-      for (const { el, isInput, formatted, formattedBg } of pendingWrites) {
+      for (const { el, isInput, formatted, formattedBg, bgOnly } of pendingWrites) {
+        if (bgOnly) {
+          // The badge/button box behind white text (planWhiteOnAccent)
+          snapshotContrastProps(el, ["background-color"]);
+          el.style.setProperty("background-color", formattedBg, "important");
+          if (!el.hasAttribute("data-dark-inverter-contrast")) el.setAttribute("data-dark-inverter-contrast", "1");
+          markOwnStyle(el);
+          continue;
+        }
         const propsToSet = isInput
           ? ["color", "-webkit-text-fill-color", "caret-color"]
           : ["color"];
