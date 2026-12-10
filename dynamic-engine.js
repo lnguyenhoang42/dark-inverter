@@ -65,6 +65,17 @@
     (a) => `:where([data-dark-inverter-${a}]) { ${a}: var(--dark-inverter-${a}); }`
   ).join("\n");
 
+  // Attributes that mark extension-created nodes (rewritten sheets, the base sheet, shadow/base rules,
+  // site-fix and override styles). content.js `isEngineNode` and this engine's `isOwnStyle` must treat
+  // exactly the same set as "ours", or a marker added on one side starts being rewritten as page CSS.
+  const ENGINE_MARKERS = Object.freeze([
+    "data-dark-inverter-dynamic",
+    "data-dark-inverter-dynamic-base",
+    "data-dark-inverter-shadow",
+    "data-dark-inverter-fixes",
+    "data-dark-inverter-override-style",
+  ]);
+
   const TEXT_INPUT_TYPES = new Set([
     "", "text", "search", "email", "url", "tel", "password", "number", "date", "time", "datetime-local",
   ]);
@@ -110,16 +121,6 @@
       return TEXT_INPUT_TYPES.has(type);
     }
     return Boolean(el.isContentEditable);
-  }
-
-  function compositeOver(fg, bg) {
-    const a = fg.a ?? 1;
-    return {
-      r: Math.round(fg.r * a + bg.r * (1 - a)),
-      g: Math.round(fg.g * a + bg.g * (1 - a)),
-      b: Math.round(fg.b * a + bg.b * (1 - a)),
-      a: 1,
-    };
   }
 
   function hasDirectNonWhitespaceText(el) {
@@ -230,13 +231,7 @@
     }
 
     function isOwnStyle(el) {
-      return (
-        el.hasAttribute("data-dark-inverter-dynamic") ||
-        el.hasAttribute("data-dark-inverter-dynamic-base") ||
-        el.hasAttribute("data-dark-inverter-shadow") ||
-        el.hasAttribute("data-dark-inverter-fixes") ||
-        el.hasAttribute("data-dark-inverter-override-style")
-      );
+      return ENGINE_MARKERS.some((attr) => el.hasAttribute(attr));
     }
 
     function isProtectedElement(el) {
@@ -334,6 +329,7 @@
           getCS: detectionCS,
           parseColor: colorEngine.parseColor,
           relativeLuminance: colorEngine.relativeLuminance,
+          compositeOver: colorEngine.compositeOver,
           hintSelectors,
         });
         lastDetection = verdict;
@@ -452,19 +448,6 @@
         return { state: "readable", css: serializeRulesWithImports(rules) };
       } catch {
         return { state: "cross-origin", css: null };
-      }
-    }
-
-    function isSameOriginUrl(href) {
-      try {
-        const pageOrigin =
-          (d.location && d.location.origin) ||
-          (typeof location !== "undefined" && location.origin) ||
-          "";
-        if (!pageOrigin) return false;
-        return new URL(href, pageOrigin).origin === pageOrigin;
-      } catch {
-        return false;
       }
     }
 
@@ -1363,7 +1346,7 @@
       }
       let result = base;
       for (let i = layers.length - 1; i >= 0; i--) {
-        result = compositeOver(layers[i], result);
+        result = colorEngine.compositeOver(layers[i], result);
       }
       return result;
     }
@@ -1985,6 +1968,7 @@
   }
 
   return {
+    ENGINE_MARKERS,
     createDynamicEngine,
     buildBaseDynamicCSS,
   };

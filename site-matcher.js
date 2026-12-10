@@ -329,17 +329,22 @@
     return detect !== false;
   }
 
-  /** Per-site contrast override: null (inherit global), "off", "AA", "AAA", or numeric ratio 3..18 (18 is about pure white on the dark canvas). */
+  /**
+   * Per-site contrast override: null (inherit global), "off", "AA", "AAA", or numeric ratio 3..18
+   * (18 is about pure white on the dark canvas).
+   *
+   * Numeric ratios are kept as numbers: the named levels carry the engine's safety margins
+   * (stylesheets aim at AA 5.0 / AAA 7.0, see color-engine.js), while an exact ratio means exactly
+   * that ratio. Never map a number onto a name here — color-engine.js `normalizeContrastLevel` is the
+   * other half of this setting and keeps numbers as numbers too.
+   */
   function normalizeSiteContrast(val) {
     if (val === null || val === undefined || val === "") return null;
     if (val === "off" || val === "AA" || val === "AAA") return val;
     const n = typeof val === "number" ? val : typeof val === "string" && /^\d+(?:\.\d+)?$/.test(val.trim()) ? Number(val) : NaN;
     if (Number.isFinite(n)) {
       if (n <= 0) return "off";
-      const clamped = Math.min(18, Math.max(3, Math.round(n * 10) / 10));
-      if (clamped === 4.5) return "AA";
-      if (clamped === 7) return "AAA";
-      return clamped;
+      return Math.min(18, Math.max(3, Math.round(n * 10) / 10));
     }
     return null;
   }
@@ -601,9 +606,26 @@
     return matchesSitePattern(site.pattern, targetUrlStr, site.excludes);
   }
 
+  // Normalizing the stored site list allocates a Map plus one entry per site, and every matcher call
+  // (badge per tab, sync per tab, popup state) used to redo it. Storage replaces the array on every
+  // write and no caller mutates the normalized entries, so caching on array identity is safe and turns
+  // "sync every tab" into one normalization. The normalized array is registered as its own key so
+  // callers that already normalized (the set*ForUrl helpers) do not normalize a second time.
+  const normalizedSitesCache = new WeakMap();
+
+  function normalizeSitesCached(rawSites) {
+    if (!Array.isArray(rawSites)) return [];
+    const cached = normalizedSitesCache.get(rawSites);
+    if (cached) return cached;
+    const normalized = normalizeSites(rawSites);
+    normalizedSitesCache.set(rawSites, normalized);
+    normalizedSitesCache.set(normalized, normalized);
+    return normalized;
+  }
+
+  /** Matching entries for a URL. The returned entries are shared: treat them as read-only. */
   function findMatchingSites(rawSites, targetUrlStr) {
-    const sites = normalizeSites(rawSites);
-    return sites.filter((site) => matchesSiteEntry(site, targetUrlStr));
+    return normalizeSitesCached(rawSites).filter((site) => matchesSiteEntry(site, targetUrlStr));
   }
 
   function isUrlMatched(rawSites, targetUrlStr) {
@@ -861,6 +883,97 @@
     return out;
   }
 
+  function readOverridesMap(raw) {
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {};
+  }
+
+  function overrideListFor(overrides, key) {
+    return Array.isArray(overrides[key]) ? overrides[key].slice() : [];
+  }
+
+  /**
+   * Adds or re-enables an override for `key` (a page origin or site pattern). Every writer (the picker's
+   * `picked` message, the content-script message API/agent bridge, and the Options page) goes through
+   * this so the stored shape, selector validation and the "re-picking updates action + tag" rule cannot
+   * drift between call sites. Returns a new overrides map; storage stays a plain get/set on the caller.
+   */
+  function upsertSiteOverride(rawOverrides, key, item, rejectDuplicate = false) {
+    if (!isValidOverrideKey(key)) return { ok: false, error: "Invalid override key." };
+    const entry = normalizeOverrideItem(item);
+    if (!entry) return { ok: false, error: "Invalid selector." };
+    const overrides = readOverridesMap(rawOverrides);
+    const list = overrideListFor(overrides, key);
+    const index = list.findIndex((o) => o && o.selector === entry.selector);
+    const duplicate = index !== -1;
+    if (duplicate) {
+      if (rejectDuplicate) return { ok: false, error: "That selector is already saved for this site.", duplicate: true };
+      const prev = normalizeOverrideItem(list[index]) || {};
+      list[index] = {
+        ...prev,
+        action: entry.action,
+        enabled: true,
+        ...(entry.tag ? { tag: entry.tag } : {}),
+      };
+    } else {
+      if (list.length >= MAX_OVERRIDES_PER_KEY) return { ok: false, error: "Too many overrides for this page." };
+      const added = { selector: entry.selector, action: entry.action, enabled: true };
+      if (entry.tag) added.tag = entry.tag;
+      list.push(added);
+    }
+    overrides[key] = list;
+    return { ok: true, overrides, duplicate, item: list[duplicate ? index : list.length - 1] };
+  }
+
+  /** Removes one override. Returns a new overrides map with the key dropped when it empties. */
+  function removeSiteOverride(rawOverrides, key, selector) {
+    if (!isValidOverrideKey(key)) return { ok: false, error: "Invalid override key." };
+    if (!isValidOverrideSelector(selector)) return { ok: false, error: "Invalid selector." };
+    const target = selector.trim();
+    const overrides = readOverridesMap(rawOverrides);
+    const list = overrideListFor(overrides, key);
+    const next = list.filter((o) => !(o && o.selector === target));
+    const removed = next.length !== list.length;
+    if (next.length) overrides[key] = next;
+    else delete overrides[key];
+    return { ok: true, overrides, removed };
+  }
+
+  /**
+   * Patches one stored override (`action`, `enabled`, `tag`, or a selector rename). Used by the Options
+   * page so its edit/toggle controls share the same validation as add/remove.
+   */
+  function updateSiteOverride(rawOverrides, key, selector, patch) {
+    if (!isValidOverrideKey(key)) return { ok: false, error: "Invalid override key." };
+    if (!isValidOverrideSelector(selector)) return { ok: false, error: "Invalid selector." };
+    const target = selector.trim();
+    const overrides = readOverridesMap(rawOverrides);
+    const list = overrideListFor(overrides, key);
+    const index = list.findIndex((o) => o && o.selector === target);
+    if (index === -1) return { ok: false, error: "Override not found." };
+    const prev = normalizeOverrideItem(list[index]);
+    if (!prev) return { ok: false, error: "Invalid selector." };
+    const next = { ...prev };
+    if (patch && typeof patch === "object") {
+      if (patch.selector !== undefined) {
+        if (!isValidOverrideSelector(patch.selector)) return { ok: false, error: "Invalid selector." };
+        const renamed = patch.selector.trim();
+        if (renamed !== target && list.some((o) => o && o.selector === renamed)) {
+          return { ok: false, error: "That selector is already saved." };
+        }
+        next.selector = renamed;
+      }
+      if (patch.action !== undefined) next.action = normalizeOverrideAction(patch.action);
+      if (patch.enabled !== undefined) next.enabled = patch.enabled !== false;
+      if (patch.tag !== undefined) {
+        if (typeof patch.tag === "string" && patch.tag) next.tag = patch.tag.slice(0, 32).toLowerCase();
+        else delete next.tag;
+      }
+    }
+    list[index] = next;
+    overrides[key] = list;
+    return { ok: true, overrides, item: next };
+  }
+
   /** The JSON-ready export of saved sites and element overrides (global preferences are not included). */
   function buildSettingsExport(rawSites, rawOverrides, now) {
     return {
@@ -966,6 +1079,9 @@
     isValidOverrideSelector,
     normalizeOverrideItem,
     normalizeOverrides,
+    upsertSiteOverride,
+    removeSiteOverride,
+    updateSiteOverride,
     buildSettingsExport,
     parseSettingsImport,
     mergeSettingsImport,

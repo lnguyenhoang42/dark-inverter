@@ -141,14 +141,6 @@
     return "AAA";
   }
 
-  function contrastLevelToRatio(level) {
-    const norm = normalizeContrastLevel(level);
-    if (norm === "off") return 0;
-    if (norm === "AA") return CONTRAST_LEVELS.AA.normal;
-    if (norm === "AAA") return CONTRAST_LEVELS.AAA.normal;
-    return norm;
-  }
-
   function isLargeText(fontSizePx, fontWeight) {
     const size = Number(fontSizePx) || 0;
     const weight = Number(fontWeight) || 400;
@@ -165,7 +157,12 @@
     return large ? Math.max(3, Math.round(norm * 0.65 * 100) / 100) : norm;
   }
 
-  /** Text target used when rewriting stylesheets (no font metrics available). */
+  /**
+   * Text target used when rewriting stylesheets (no font metrics available). "off" still returns the
+   * 5.0 floor on purpose: the CSS remap has no guard pass to fall back on, and leaving a dark authored
+   * text color untouched would render it invisible on the dark canvas. "off" disables the per-element
+   * guard, not the basic legibility floor.
+   */
   function stylesheetTextContrast(level) {
     const norm = normalizeContrastLevel(level);
     if (norm === "AAA") return CONTRAST_LEVELS.AAA.normal;
@@ -1108,7 +1105,6 @@
     effectiveContrast,
     CONTRAST_LEVELS,
     normalizeContrastLevel,
-    contrastLevelToRatio,
     isLargeText,
     contrastTargetFor,
     stylesheetTextContrast,

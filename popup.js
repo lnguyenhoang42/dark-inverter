@@ -89,7 +89,7 @@
 
   async function refreshState() {
     const seq = ++refreshSeq;
-    const stored = await chrome.storage.local.get(["darkSites", "contrastLevel", "autoContrast"]);
+    const stored = await chrome.storage.local.get(["darkSites", "contrastLevel"]);
     if (seq !== refreshSeq) return;
     const darkSites = stored.darkSites || [];
     const globalContrast = matcher.resolveContrastLevel(stored);
