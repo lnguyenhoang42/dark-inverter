@@ -1548,6 +1548,64 @@
     return { ok: true, mode: currentMode, siteMode, detect: siteDetect, theme };
   }
 
+  function getOverrideKey() {
+    try { return new URL(location.href).origin; } catch { return ""; }
+  }
+
+  async function readOverridesMap() {
+    let { overrides = {} } = await chrome.storage.local.get("overrides");
+    if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) overrides = {};
+    return overrides;
+  }
+
+  async function upsertOverride(selector, action, tag) {
+    const key = getOverrideKey();
+    if (!key) return { ok: false, error: "No origin for this page." };
+    if (!matcher.isValidOverrideSelector(selector)) return { ok: false, error: "Invalid selector." };
+    const act = action === "keep" || action === "contrast" ? action : "invert";
+    const overrides = await readOverridesMap();
+    if (!Array.isArray(overrides[key])) overrides[key] = [];
+    const existing = overrides[key].find((o) => o && o.selector === selector);
+    if (existing) {
+      existing.action = act;
+      existing.enabled = true;
+      if (typeof tag === "string" && tag) existing.tag = tag.slice(0, 32).toLowerCase();
+    } else {
+      const item = { selector, action: act, enabled: true };
+      if (typeof tag === "string" && tag) item.tag = tag.slice(0, 32).toLowerCase();
+      overrides[key].push(item);
+    }
+    await chrome.storage.local.set({ overrides });
+    return { ok: true, key, selector, action: act, duplicate: Boolean(existing) };
+  }
+
+  async function removeOverride(selector) {
+    const key = getOverrideKey();
+    if (!key) return { ok: false, error: "No origin for this page." };
+    if (!matcher.isValidOverrideSelector(selector)) return { ok: false, error: "Invalid selector." };
+    const overrides = await readOverridesMap();
+    const list = Array.isArray(overrides[key]) ? overrides[key] : [];
+    const next = list.filter((o) => !(o && o.selector === selector));
+    if (next.length) overrides[key] = next; else delete overrides[key];
+    await chrome.storage.local.set({ overrides });
+    return { ok: true, key, selector, removed: next.length !== list.length };
+  }
+
+  function describeMatches(selector) {
+    const found = diagFindAll(selector);
+    if (found === null) return { ok: false, error: "Invalid selector." };
+    return {
+      ok: true,
+      selector,
+      count: found.length,
+      matches: found.slice(0, 5).map((el) => ({
+        tag: el.tagName.toLowerCase(),
+        override: el.getAttribute("data-dark-inverter-override") || null,
+        text: diagTrim((el.textContent || ""), 80),
+      })),
+    };
+  }
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === "page-state") {
       sendResponse(getPageState());
@@ -1568,6 +1626,80 @@
       );
       return true;
     }
+    if (msg?.type === "override-add") {
+      upsertOverride(msg.selector, msg.action, msg.tag)
+        .then((res) => { if (res.ok) applyOverrides(); return res; })
+        .then((res) => sendResponse(res), (err) => sendResponse({ ok: false, error: String((err && err.message) || err) }));
+      return true;
+    }
+    if (msg?.type === "override-remove") {
+      removeOverride(msg.selector)
+        .then((res) => { if (res.ok) applyOverrides(); return res; })
+        .then((res) => sendResponse(res), (err) => sendResponse({ ok: false, error: String((err && err.message) || err) }));
+      return true;
+    }
+    if (msg?.type === "override-test") {
+      try { sendResponse(describeMatches(msg.selector)); }
+      catch (err) { sendResponse({ ok: false, error: String((err && err.message) || err) }); }
+      return false;
+    }
+    if (msg?.type === "override-list") {
+      sendResponse({ ok: true, key: getOverrideKey(), overrides: Array.isArray(currentOverrides) ? currentOverrides : [] });
+      return false;
+    }
+  });
+
+  // Automation bridge for agents (e.g. browse eval runs in page world and cannot call chrome.runtime).
+  // Dispatch: document.dispatchEvent(new CustomEvent('dark-inverter:command', {detail:{id, op, ...}}))
+  // Result:  document.documentElement.getAttribute('data-dark-inverter-agent-result') (JSON) and
+  //          'dark-inverter:response' CustomEvent detail. Ops: ping/state/list/test/add/remove/clear.
+  async function handleAgentCommand(detail) {
+    const op = detail && typeof detail.op === "string" ? detail.op : "";
+    if (op === "ping" || op === "state") {
+      return { ok: true, op, state: getPageState(), key: getOverrideKey(), overrides: currentOverrides.length };
+    }
+    if (op === "list") {
+      return { ok: true, op, key: getOverrideKey(), overrides: Array.isArray(currentOverrides) ? currentOverrides : [] };
+    }
+    if (op === "test") {
+      return { ok: true, op, result: describeMatches(String(detail.selector || "")) };
+    }
+    if (op === "add") {
+      const res = await upsertOverride(String(detail.selector || ""), detail.action, detail.tag);
+      if (res.ok) { await syncFromStorage(); applyOverrides(); }
+      return { ok: res.ok, op, result: res, match: res.ok ? describeMatches(String(detail.selector || "")) : null };
+    }
+    if (op === "remove") {
+      const res = await removeOverride(String(detail.selector || ""));
+      if (res.ok) { await syncFromStorage(); applyOverrides(); }
+      return { ok: res.ok, op, result: res };
+    }
+    if (op === "clear") {
+      const key = getOverrideKey();
+      if (!key) return { ok: false, op, error: "No origin for this page." };
+      const overrides = await readOverridesMap();
+      const had = Array.isArray(overrides[key]) ? overrides[key].length : 0;
+      delete overrides[key];
+      await chrome.storage.local.set({ overrides });
+      await syncFromStorage();
+      applyOverrides();
+      return { ok: true, op, key, removed: had };
+    }
+    return { ok: false, error: "Unknown op. Use ping|state|list|test|add|remove|clear." };
+  }
+
+  document.addEventListener("dark-inverter:command", (e) => {
+    const detail = e && e.detail && typeof e.detail === "object" ? e.detail : {};
+    const id = typeof detail.id === "string" ? detail.id : null;
+    handleAgentCommand(detail).then((result) => {
+      const payload = { id, ...result, at: Date.now() };
+      try { document.documentElement.setAttribute("data-dark-inverter-agent-result", JSON.stringify(payload)); } catch {}
+      try { document.dispatchEvent(new CustomEvent("dark-inverter:response", { detail: payload })); } catch {}
+    }).catch((err) => {
+      const payload = { id, ok: false, error: String((err && err.message) || err), at: Date.now() };
+      try { document.documentElement.setAttribute("data-dark-inverter-agent-result", JSON.stringify(payload)); } catch {}
+      try { document.dispatchEvent(new CustomEvent("dark-inverter:response", { detail: payload })); } catch {}
+    });
   });
 
   syncFromStorage();
