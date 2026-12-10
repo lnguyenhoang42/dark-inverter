@@ -97,6 +97,12 @@ There is no build, lint, or test command.
 - `sync` (background → content): re-applies settings in the tab.
 - `page-state` (popup → content): reports current mode/skip state.
 - `override-stats` (popup → content): on-demand override match counts.
+- `override-add` / `override-remove` / `override-test` / `override-list` (popup-or-agent → content): add/remove/test/list element overrides for the page origin (used by the testing bridge).
+
+### Agent testing / real-site verification
+- Real Reddit (`shreddit-*`) is usually native-dark (`html.theme-dark`), so Dark Inverter skips when `detect` is on. To exercise Dynamic on real Reddit, temporarily switch the page to light (`theme-light` / light `color-scheme`) and restore after; Reddit blocks headless browsers.
+- `content.js` also exposes a small testing bridge for automation that cannot click the extension popup (e.g. page-eval browser tools): dispatch `document.dispatchEvent(new CustomEvent("dark-inverter:command", { detail: { id, op, ... } }))`. The result is JSON in `document.documentElement[data-dark-inverter-agent-result]` and a `dark-inverter:response` event. Ops: `ping`/`state`, `list`, `test {selector}`, `add {selector, action, tag?}`, `remove {selector}`, `clear`. `add/remove/clear` mutate stored overrides for the page origin and re-apply. Intended for local debugging only (page JS on the origin can invoke it).
+- Known #29 finding (live Reddit, 2026-12): a saved deep shadow-DOM override (`host >>> inner`) persisted after reload but did not auto-apply until re-applied; after an active apply, scrolling/newly loaded posts were matched. Re-check this when touching override/shadow-root apply timing.
 
 ### Security-sensitive code (do not regress)
 - **`fetch-css` / `fetch-image` proxies in `background.js`**:
