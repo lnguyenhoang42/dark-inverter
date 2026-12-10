@@ -717,7 +717,11 @@
         dynamicEngine.redetect().then((changed) => {
           if (!changed) return;
           clearPreloadShield();
-          if (currentMode === "dynamic" && document.body) rescanDynamicDocument();
+          if (currentMode === "dynamic" && document.body) {
+            // A skip -> active transition needs saved overrides re-applied to (new) shadow roots.
+            applyOverrides();
+            rescanDynamicDocument();
+          }
         });
       } else if (currentMode === "invert") {
         updateInvertSourceTheme();
@@ -988,6 +992,10 @@
             scanDynamicShadowRoots(r);
             if (iconClassifier) iconClassifier.scan(r);
           }
+          // Re-apply after shadow roots/styles settle so newly seen deep targets get marked.
+          if (currentOverrides.length > 0 && (dirtyShadows.length > 0 || roots.length > 0 || rescanStylesheets)) {
+            applyOverrides();
+          }
         });
     }, 120);
   }
@@ -1092,6 +1100,8 @@
     startDynamicObserver();
     syncIcons(null);
     if (document.body) {
+      // enable() resolves the real target theme (may start as "skip"); re-apply saved overrides now.
+      applyOverrides();
       rescanDynamicDocument();
       clearPreloadShield();
     }
