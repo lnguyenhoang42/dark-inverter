@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Dark Inverter",
-  "version": "2.2.0",
+  "version": "2.2.2",
   "minimum_chrome_version": "102",
   "permissions": ["storage", "scripting", "tabs"],
   "host_permissions": ["<all_urls>"],
