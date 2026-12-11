@@ -50,18 +50,78 @@
 
   function mutateOverride(operation, key, selector, itemOrPatch) {
     return new Promise((resolve) => {
-      try {
-        chrome.runtime.sendMessage(
-          { type: "override-mutate", operation, key, selector, itemOrPatch },
-          (response) => {
-            const error = chrome.runtime.lastError;
-            if (error) resolve({ ok: false, error: error.message || "Override storage is unavailable." });
-            else resolve(response || { ok: false, error: "No response from the background service worker." });
+      let settled = false;
+      let attempts = 0;
+      let attemptTimer = null;
+      let overallTimer = null;
+
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        if (attemptTimer) clearTimeout(attemptTimer);
+        if (overallTimer) clearTimeout(overallTimer);
+        resolve(result);
+      };
+
+      const verifyRemoval = async (fallbackError) => {
+        if (operation !== "remove" && operation !== "clear") {
+          finish({ ok: false, error: fallbackError });
+          return;
+        }
+        try {
+          const { overrides = {} } = await chrome.storage.local.get("overrides");
+          if (operation === "clear") {
+            if (!key || !Array.isArray(overrides[key]) || overrides[key].length === 0) {
+              finish({ ok: true, removed: 0 });
+              return;
+            }
+          } else if (!Array.isArray(overrides[key]) ||
+            !overrides[key].some((item) => item && item.selector === selector)) {
+            finish({ ok: true, removed: 1 });
+            return;
           }
-        );
-      } catch (err) {
-        resolve({ ok: false, error: err?.message || "Override storage is unavailable." });
-      }
+        } catch {
+          // Fall through to the original background/messaging error.
+        }
+        finish({ ok: false, error: fallbackError });
+      };
+
+      const sendAttempt = () => {
+        attempts += 1;
+        try {
+          chrome.runtime.sendMessage(
+            { type: "override-mutate", operation, key, selector, itemOrPatch },
+            (response) => {
+              if (settled) return;
+              const error = chrome.runtime.lastError;
+              if (!error && response) {
+                finish(response);
+                return;
+              }
+              const fallbackError =
+                error?.message ||
+                response?.error ||
+                "No response from the background service worker.";
+              if (attempts < 2) {
+                attemptTimer = setTimeout(sendAttempt, 300);
+                return;
+              }
+              verifyRemoval(fallbackError);
+            }
+          );
+        } catch (err) {
+          if (attempts < 2) {
+            attemptTimer = setTimeout(sendAttempt, 300);
+            return;
+          }
+          verifyRemoval(err?.message || "Override storage is unavailable.");
+        }
+      };
+
+      overallTimer = setTimeout(() => {
+        verifyRemoval("Override update timed out.");
+      }, 12000);
+      sendAttempt();
     });
   }
 

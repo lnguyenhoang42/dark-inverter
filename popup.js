@@ -352,6 +352,31 @@
           let lockedSelector = "";
           let chooserBar = null;
 
+          function showPickerNotice(message, isError = false) {
+            document.querySelector("[data-dark-inverter-picker-notice]")?.remove();
+            const notice = document.createElement("div");
+            notice.setAttribute("data-dark-inverter-picker-notice", "");
+            notice.setAttribute("role", isError ? "alert" : "status");
+            notice.textContent = message;
+            Object.assign(notice.style, {
+              position: "fixed",
+              left: "50%",
+              bottom: "16px",
+              transform: "translateX(-50%)",
+              maxWidth: "calc(100vw - 32px)",
+              padding: "10px 14px",
+              borderRadius: "6px",
+              background: isError ? "#7a2424" : "#1d5e37",
+              color: "#fff",
+              font: "13px/1.4 system-ui, sans-serif",
+              boxShadow: "0 4px 16px rgba(0,0,0,.35)",
+              zIndex: "2147483647",
+              pointerEvents: "none",
+            });
+            document.documentElement.appendChild(notice);
+            setTimeout(() => notice.remove(), isError ? 7000 : 3000);
+          }
+
           function cleanup() {
             box.remove();
             label.remove();
@@ -391,12 +416,13 @@
                   action,
                 },
                 (res) => {
-                  if (chrome.runtime.lastError || (res && !res.ok)) {
-                    console.warn(
-                      "[Dark Inverter] Failed to save picked element:",
-                      res?.error || chrome.runtime.lastError?.message || "Unknown error"
-                    );
-                  }
+                  const error =
+                    chrome.runtime.lastError?.message ||
+                    (res && res.ok ? "" : res?.error || "No response from the extension.");
+                  showPickerNotice(
+                    error ? `Could not save override: ${error}` : "Override saved.",
+                    Boolean(error)
+                  );
                 }
               );
             }
@@ -642,6 +668,7 @@
             const selector = getSelector(target);
             if (!selector) {
               cleanup();
+              showPickerNotice("Could not build a stable selector for that element.", true);
               return;
             }
             showActionChooser(target, selector);
