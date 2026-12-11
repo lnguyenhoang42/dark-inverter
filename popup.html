@@ -60,7 +60,7 @@
     padding: 0;
     border: none;
     background: var(--track-off);
-    border-radius: 11px;
+    border-radius: 6px;
     cursor: pointer;
     transition: background 0.2s;
     flex-shrink: 0;
@@ -68,7 +68,7 @@
   .toggle.sm {
     width: 34px;
     height: 18px;
-    border-radius: 9px;
+    border-radius: 5px;
   }
   .toggle.on { background: var(--track-on); }
   .toggle:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -79,7 +79,7 @@
     left: 3px;
     width: 16px;
     height: 16px;
-    border-radius: 50%;
+    border-radius: 4px;
     background: var(--knob);
     transition: transform 0.2s;
   }
@@ -88,17 +88,18 @@
     left: 2px;
     width: 14px;
     height: 14px;
+    border-radius: 3px;
   }
   .toggle.on::after { transform: translateX(18px); }
   .toggle.sm.on::after { transform: translateX(16px); }
 
+  /* Segmented selectors stay borderless: the filled track alone shows the group. */
   .mode-group {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 2px;
     padding: 2px;
     background: var(--surface);
-    border: 1px solid var(--border);
     border-radius: 6px;
   }
   .mode-btn {
@@ -155,6 +156,56 @@
     text-align: center;
   }
 
+  /* Clarity preview: the same sample text before and after the guard, on the target surface. */
+  .clarity-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .clarity-preview-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .clarity-preview-title {
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .clarity-preview-ratio {
+    font-size: 10px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .clarity-preview-body {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: #131313;
+  }
+  .preview-line {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .preview-tag {
+    flex: 0 0 auto;
+    width: 44px;
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .preview-sample {
+    font-size: 11px;
+    line-height: 1.35;
+  }
+
   .rule-info {
     width: 100%;
     text-align: center;
@@ -166,11 +217,12 @@
   #pick {
     width: 100%;
     font-size: 12px;
-    padding: 5px 8px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
+    font-weight: 500;
+    padding: 7px 8px;
+    border: none;
+    border-radius: 6px;
     cursor: pointer;
-    background: transparent;
+    background: var(--surface);
     color: var(--fg);
   }
   #pick:hover:not(:disabled) { background: var(--hover); }
@@ -260,11 +312,29 @@
     <span class="slider-tick">Max</span>
   </div>
 
+  <div class="clarity-preview">
+    <div class="clarity-preview-head">
+      <span class="clarity-preview-title">Clarity preview</span>
+      <span id="previewRatio" class="clarity-preview-ratio">7.0:1</span>
+    </div>
+    <div id="previewBody" class="clarity-preview-body">
+      <div class="preview-line">
+        <span id="previewBaseTag" class="preview-tag">Base</span>
+        <span id="previewBase" class="preview-sample">Muted text sample</span>
+      </div>
+      <div class="preview-line">
+        <span id="previewAppliedTag" class="preview-tag">Clarity</span>
+        <span id="previewApplied" class="preview-sample">Muted text sample</span>
+      </div>
+    </div>
+  </div>
+
   <div id="ruleInfo" class="rule-info" hidden></div>
   <button id="pick" type="button">Pick element</button>
   <button id="diag" type="button" title="Copy a report of this page's settings, engine state and picked/overridden elements, for an issue or an AI chat">Copy diagnostic log</button>
   <button id="manage" type="button">Manage sites</button>
   <script src="site-matcher.js"></script>
+  <script src="color-engine.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -67,7 +67,7 @@ There is no build, lint, or test command.
 6. `icon-classifier.js` → `DarkInverterIcons`
 7. `content.js` (top-frame coordinator)
 
-`popup.html` and `options.html` load `site-matcher.js` directly so pattern validation and normalization are shared across background, content scripts, and UI.
+`popup.html` and `options.html` load `site-matcher.js` directly so pattern validation and normalization are shared across background, content scripts, and UI. The popup also loads `color-engine.js`: its clarity preview calls the engine's real `ensureContrast()` on a sample text color, so the "Base → Clarity" rows show the color the guard would actually produce for the selected ratio and target theme. Keep the preview math in the engine — don't approximate it with CSS filters or a second contrast implementation.
 
 ### Engines, gating, and contrast guard (`content.js`)
 - **Theme detection (`dom-processor.js` `detectPageTheme`)**: bundled site `darkHint` → `html`/`body` theme attributes/classes → `<meta name="color-scheme" i>` → computed `color-scheme` (with OS dark check) → 4×4 shadow-piercing `elementFromPoint` luminance grid. With `detect: true` (default), pages already in the target theme are skipped. Users can toggle "Skip if already dark/light" per site, or use `mode: "light"` to flip a dark site to light.

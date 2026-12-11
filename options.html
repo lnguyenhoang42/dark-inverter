@@ -66,7 +66,9 @@
 
   .pref-card {
     display: flex;
-    align-items: center;
+    /* Controls line up with the card title; the description flows underneath instead of being
+       vertically centered next to a tall control. */
+    align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
     background: var(--card);
