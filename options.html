@@ -66,7 +66,9 @@
 
   .pref-card {
     display: flex;
-    align-items: center;
+    /* Controls line up with the card title; the description flows underneath instead of being
+       vertically centered next to a tall control. */
+    align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
     background: var(--card);
@@ -394,10 +396,18 @@
       <button type="button" id="smartIconsToggle" class="toggle on" role="switch" aria-checked="true" aria-labelledby="smartIconsLabel"></button>
     </div>
 
+    <div class="pref-card">
+      <div>
+        <div class="pref-title" id="agentBridgeLabel">Page testing bridge</div>
+        <div class="pref-desc">Allow page scripts to invoke the documented local testing bridge for element overrides. Keep this off during normal browsing.</div>
+      </div>
+      <button type="button" id="agentBridgeToggle" class="toggle" role="switch" aria-checked="false" aria-labelledby="agentBridgeLabel"></button>
+    </div>
+
     <div class="pref-card backup">
       <div>
         <div class="pref-title" id="backupLabel">Backup &amp; share</div>
-        <div class="pref-desc">Save your sites and element overrides to a file, or add the ones from a file. Importing only adds entries you don't have yet and never changes existing ones. Contrast and icon preferences are not included.</div>
+        <div class="pref-desc">Save your sites and element overrides to a file, or add the ones from a file. Importing only adds entries you don't have yet and never changes existing ones. Preferences are not included.</div>
         <p id="backupStatus" class="backup-status" role="status" aria-live="polite" hidden></p>
       </div>
       <div class="backup-actions" role="group" aria-labelledby="backupLabel">

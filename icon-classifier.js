@@ -4,12 +4,18 @@
 // and marks the ones that are monochrome in the "wrong" tone with data-dark-inverter-img="invert".
 // Photos, avatars, colorful brand logos and light-on-transparent logos are left alone.
 (function (root, factory) {
-  const api = factory();
+  const colorApi =
+    root.DarkInverterColor ||
+    (typeof require === "function" ? require("./color-engine.js") : null);
+  if (!colorApi || typeof colorApi.relativeLuminance !== "function") {
+    throw new Error("Dark Inverter color engine must load before icon-classifier.js.");
+  }
+  const api = factory(colorApi);
   if (typeof module === "object" && module.exports) {
     module.exports = api;
   }
   root.DarkInverterIcons = api;
-})(typeof globalThis !== "undefined" ? globalThis : self, function () {
+})(typeof globalThis !== "undefined" ? globalThis : self, function (colorApi) {
   "use strict";
 
   const ICON_ATTR = "data-dark-inverter-img";
@@ -30,13 +36,8 @@
   const CANDIDATE_SELECTOR =
     'img, [class*="icon" i], [class*="logo" i], [class*="sprite" i], [style*="url("]';
 
-  function srgbToLinear(c) {
-    const v = c / 255;
-    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-  }
-
   function luminance(r, g, b) {
-    return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+    return colorApi.relativeLuminance(r, g, b);
   }
 
   /**
@@ -256,6 +257,7 @@
     let generation = 0;
     let queue = [];
     let running = 0;
+    let pendingJobs = new WeakMap();
     const runLater =
       schedule ||
       ((fn) => {
@@ -280,6 +282,7 @@
       injected.clear();
       ruleRoots = new WeakSet();
       queue = [];
+      pendingJobs = new WeakMap();
     }
 
     /** Updates on/off and the target theme; any change drops all marks (verdicts depend on theme). */
@@ -444,18 +447,44 @@
       return px ? classifyPixels(px.data, px.width, px.height, t) : "keep";
     }
 
+    function queueOnce(job) {
+      let keys = pendingJobs.get(job.el);
+      if (!keys) {
+        keys = new Set();
+        pendingJobs.set(job.el, keys);
+      }
+      if (keys.has(job.key)) return false;
+      keys.add(job.key);
+      return true;
+    }
+
+    function finishJob(job) {
+      const keys = pendingJobs.get(job.el);
+      if (!keys) return;
+      keys.delete(job.key);
+      if (!keys.size) pendingJobs.delete(job.el);
+    }
+
     function pump() {
       while (running < MAX_CONCURRENT && queue.length > 0) {
         const job = queue.shift();
-        if (job.gen !== generation) continue;
+        if (job.gen !== generation) {
+          finishJob(job);
+          continue;
+        }
         const known = verdicts.get(job.key);
         if (known === "invert") {
+          finishJob(job);
           apply(job.el, job.url);
           continue;
         }
-        if (known === "keep") continue;
+        if (known === "keep") {
+          finishJob(job);
+          continue;
+        }
         if (known && typeof known.then === "function") {
           known.then((v) => {
+            finishJob(job);
             if (job.gen === generation && v === "invert") apply(job.el, job.url);
           });
           continue;
@@ -467,6 +496,7 @@
         promise.then((v) => {
           verdicts.set(job.key, v);
           running--;
+          finishJob(job);
           if (job.gen === generation && v === "invert") apply(job.el, job.url);
           pump();
         });
@@ -480,7 +510,8 @@
       runLater(() => {
         if (!enabled || gen !== generation) return;
         for (const { el, url } of collect(root)) {
-          queue.push({ el, url, key: `${theme}|${url}`, gen });
+          const job = { el, url, key: `${theme}|${url}`, gen };
+          if (queueOnce(job)) queue.push(job);
         }
         pump();
       });
@@ -494,7 +525,7 @@
       }
     }
 
-    return { setState, scan, clear, idle, getMarkedCount: () => marked.size };
+    return { setState, scan, clear, idle };
   }
 
   return {

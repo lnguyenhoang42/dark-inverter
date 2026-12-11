@@ -5,6 +5,7 @@
   const matcher = globalThis.DarkInverterMatcher;
   const contrastLevelSelect = document.getElementById("contrastLevelSelect");
   const smartIconsToggle = document.getElementById("smartIconsToggle");
+  const agentBridgeToggle = document.getElementById("agentBridgeToggle");
   const addSiteForm = document.getElementById("addSiteForm");
   const newPatternInput = document.getElementById("newPattern");
   const newTagsInput = document.getElementById("newTags");
@@ -45,6 +46,23 @@
       el.textContent = "";
       el.hidden = true;
     }
+  }
+
+  function mutateOverride(operation, key, selector, itemOrPatch) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(
+          { type: "override-mutate", operation, key, selector, itemOrPatch },
+          (response) => {
+            const error = chrome.runtime.lastError;
+            if (error) resolve({ ok: false, error: error.message || "Override storage is unavailable." });
+            else resolve(response || { ok: false, error: "No response from the background service worker." });
+          }
+        );
+      } catch (err) {
+        resolve({ ok: false, error: err?.message || "Override storage is unavailable." });
+      }
+    });
   }
 
   function createEmptyMessage(text) {
@@ -465,7 +483,7 @@
   }
 
   async function renderPreferences() {
-    const stored = await chrome.storage.local.get(["contrastLevel", "autoContrast", "smartIcons"]);
+    const stored = await chrome.storage.local.get(["contrastLevel", "smartIcons", "agentBridgeEnabled"]);
     const level = matcher.resolveContrastLevel(stored);
     // If a custom numeric global ratio was saved from the popup, show it cleanly in the select
     const customOpt = contrastLevelSelect.querySelector('option[data-custom="1"]');
@@ -483,6 +501,9 @@
     const iconsOn = stored.smartIcons !== false;
     smartIconsToggle.classList.toggle("on", iconsOn);
     smartIconsToggle.setAttribute("aria-checked", iconsOn ? "true" : "false");
+    const bridgeOn = stored.agentBridgeEnabled === true;
+    agentBridgeToggle.classList.toggle("on", bridgeOn);
+    agentBridgeToggle.setAttribute("aria-checked", bridgeOn ? "true" : "false");
   }
 
   async function renderSites() {
@@ -624,16 +645,9 @@
             const nextSel = input.value.trim();
             if (saveChange && nextSel && nextSel.length <= 512 && nextSel !== item.selector) {
               if (matcher.isValidOverrideSelector(nextSel)) {
-                const { overrides: fresh = {} } = await chrome.storage.local.get("overrides");
-                if (fresh && !Array.isArray(fresh) && Array.isArray(fresh[origin])) {
-                  const target = fresh[origin].find((o) => o && o.selector === item.selector);
-                  const duplicate = fresh[origin].some((o) => o && o.selector === nextSel);
-                  if (target && !duplicate) {
-                    target.selector = nextSel;
-                    await chrome.storage.local.set({ overrides: fresh });
-                    return;
-                  }
-                }
+                const result = await mutateOverride("update", origin, item.selector, { selector: nextSel });
+                if (result.ok) return;
+                showError(ovErrorEl, result.error);
               } else {
                 showError(ovErrorEl, "Invalid CSS selector syntax.");
               }
@@ -667,15 +681,12 @@
         actionSelect.value =
           item.action === "keep" || item.action === "contrast" ? item.action : "invert";
         actionSelect.addEventListener("change", async () => {
-          const { overrides: fresh = {} } = await chrome.storage.local.get("overrides");
-          if (!fresh || Array.isArray(fresh) || !Array.isArray(fresh[origin])) return;
-          const target = fresh[origin].find((o) => o && o.selector === item.selector);
-          if (!target) return;
-          target.action =
+          const action =
             actionSelect.value === "keep" || actionSelect.value === "contrast"
               ? actionSelect.value
               : "invert";
-          await chrome.storage.local.set({ overrides: fresh });
+          const result = await mutateOverride("update", origin, item.selector, { action });
+          if (!result.ok) showError(ovErrorEl, result.error);
         });
         actions.appendChild(actionSelect);
 
@@ -686,12 +697,8 @@
         toggleBtn.setAttribute("aria-checked", item.enabled ? "true" : "false");
         toggleBtn.setAttribute("aria-label", `Toggle override ${item.selector}`);
         toggleBtn.addEventListener("click", async () => {
-          const { overrides: fresh = {} } = await chrome.storage.local.get("overrides");
-          if (!fresh || Array.isArray(fresh) || !Array.isArray(fresh[origin])) return;
-          const target = fresh[origin].find((o) => o && o.selector === item.selector);
-          if (!target) return;
-          target.enabled = !target.enabled;
-          await chrome.storage.local.set({ overrides: fresh });
+          const result = await mutateOverride("update", origin, item.selector, { enabled: !item.enabled });
+          if (!result.ok) showError(ovErrorEl, result.error);
         });
         actions.appendChild(toggleBtn);
 
@@ -701,11 +708,8 @@
         rmBtn.textContent = "Remove";
         rmBtn.setAttribute("aria-label", `Remove override ${item.selector}`);
         rmBtn.addEventListener("click", async () => {
-          const { overrides: fresh = {} } = await chrome.storage.local.get("overrides");
-          if (!fresh || Array.isArray(fresh) || !Array.isArray(fresh[origin])) return;
-          fresh[origin] = fresh[origin].filter((o) => o && o.selector !== item.selector);
-          if (!fresh[origin].length) delete fresh[origin];
-          await chrome.storage.local.set({ overrides: fresh });
+          const result = await mutateOverride("remove", origin, item.selector);
+          if (!result.ok) showError(ovErrorEl, result.error);
         });
         actions.appendChild(rmBtn);
 
@@ -723,6 +727,11 @@
   smartIconsToggle.addEventListener("click", async () => {
     const next = smartIconsToggle.getAttribute("aria-checked") !== "true";
     await chrome.storage.local.set({ smartIcons: next });
+  });
+
+  agentBridgeToggle.addEventListener("click", async () => {
+    const next = agentBridgeToggle.getAttribute("aria-checked") !== "true";
+    await chrome.storage.local.set({ agentBridgeEnabled: next });
   });
 
   addSiteForm.addEventListener("submit", async (e) => {
@@ -780,26 +789,21 @@
       return;
     }
 
-    const { overrides: fresh = {} } = await chrome.storage.local.get("overrides");
-    const nextOverrides =
-      fresh && typeof fresh === "object" && !Array.isArray(fresh) ? fresh : {};
     const key = parsedOrigin.normalized;
-    if (!Array.isArray(nextOverrides[key])) nextOverrides[key] = [];
-    if (nextOverrides[key].some((o) => o && o.selector === selector)) {
-      showError(ovErrorEl, "That selector is already saved for this site.");
+    const action =
+      ovActionSelect && (ovActionSelect.value === "keep" || ovActionSelect.value === "contrast")
+        ? ovActionSelect.value
+        : "invert";
+    const result = await mutateOverride("add", key, selector, { selector, action });
+    if (!result.ok) {
+      showError(ovErrorEl, result.error);
       ovSelectorInput.focus();
       return;
     }
 
     showError(ovErrorEl, "");
-    const action =
-      ovActionSelect && (ovActionSelect.value === "keep" || ovActionSelect.value === "contrast")
-        ? ovActionSelect.value
-        : "invert";
     ovOriginInput.value = "";
     ovSelectorInput.value = "";
-    nextOverrides[key].push({ selector, action, enabled: true });
-    await chrome.storage.local.set({ overrides: nextOverrides });
   });
 
   clearAllBtn.addEventListener("click", async () => {
@@ -865,19 +869,23 @@
         showBackupStatus(parsed.error, true);
         return;
       }
-      const { darkSites = [], overrides = {} } = await chrome.storage.local.get(["darkSites", "overrides"]);
-      const merged = matcher.mergeSettingsImport(darkSites, overrides, parsed);
-      if (merged.sitesAdded === 0 && merged.overridesAdded === 0) {
+      const { darkSites = [] } = await chrome.storage.local.get("darkSites");
+      const mergedSites = matcher.mergeSettingsImport(darkSites, {}, parsed);
+      const mergedOverrides = await mutateOverride("merge", null, null, parsed.overrides);
+      if (!mergedOverrides.ok) throw new Error(mergedOverrides.error || "Failed to import overrides.");
+      if (mergedSites.sitesAdded === 0 && mergedOverrides.added === 0) {
         showBackupStatus("Nothing new to import: everything in that file is already saved.");
         return;
       }
-      await chrome.storage.local.set({ darkSites: merged.darkSites, overrides: merged.overrides });
+      if (mergedSites.sitesAdded) {
+        await chrome.storage.local.set({ darkSites: mergedSites.darkSites });
+      }
       const notes = [];
-      const existing = merged.sitesExisting + merged.overridesExisting;
+      const existing = mergedSites.sitesExisting + mergedOverrides.existing;
       if (existing) notes.push(`${existing} already saved`);
       if (parsed.skipped) notes.push(`${parsed.skipped} invalid or duplicate`);
       showBackupStatus(
-        `Added ${plural(merged.sitesAdded, "site")} and ${plural(merged.overridesAdded, "element override")}` +
+        `Added ${plural(mergedSites.sitesAdded, "site")} and ${plural(mergedOverrides.added, "element override")}` +
           (notes.length ? ` (skipped ${notes.join(", ")}).` : ".")
       );
     } catch (err) {
@@ -889,7 +897,7 @@
     if (area !== "local") return;
     if (changes.darkSites && !editingPattern) renderSites();
     if (changes.overrides) renderOverrides();
-    if (changes.contrastLevel || changes.smartIcons) renderPreferences();
+    if (changes.contrastLevel || changes.smartIcons || changes.agentBridgeEnabled) renderPreferences();
   });
 
   renderPreferences();

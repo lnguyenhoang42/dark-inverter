@@ -78,6 +78,7 @@
     `[contenteditable="true"], [contenteditable=""], svg, di-emoji, g-emoji, [data-dark-inverter-bg], [data-dark-inverter-override="invert"], ${VIDEO_PLAYER_SELECTOR}`;
 
   const EMBEDDED_MEDIA_SELECTOR = "video, iframe, embed, object";
+  const EMBEDDED_MEDIA_TAGS = new Set(["VIDEO", "IFRAME", "EMBED", "OBJECT"]);
 
   // Fallback for Chromium < 112 without RegExp /v flag: distinguishes default-color vs text-default emojis and respects U+FE0E
   const FALLBACK_EMOJI_RE =
@@ -160,6 +161,7 @@
     getCS,
     parseColor,
     relativeLuminance,
+    compositeOver,
     hintSelectors = [],
   } = {}) {
     const d = doc || (typeof document !== "undefined" ? document : null);
@@ -197,7 +199,12 @@
     }
     if (rootScheme === "dark") return { dark: true, decided: true, reason: "computed-color-scheme" };
 
-    if (!body || typeof parseColor !== "function" || typeof relativeLuminance !== "function") {
+    if (
+      !body ||
+      typeof parseColor !== "function" ||
+      typeof relativeLuminance !== "function" ||
+      typeof compositeOver !== "function"
+    ) {
       return { dark: false, decided: false, reason: "no-body" };
     }
 
@@ -208,15 +215,6 @@
     const uaDarkCanvas = rawRootScheme.split(/[\s,]+/).includes("dark") && osDark;
     const defaultCanvas = uaDarkCanvas ? { r: 18, g: 18, b: 18, a: 1 } : { r: 255, g: 255, b: 255, a: 1 };
 
-    const compositeOverCanvas = (fg, bg) => {
-      const a = fg.a ?? 1;
-      return {
-        r: Math.round(fg.r * a + bg.r * (1 - a)),
-        g: Math.round(fg.g * a + bg.g * (1 - a)),
-        b: Math.round(fg.b * a + bg.b * (1 - a)),
-        a: 1,
-      };
-    };
     const solidBg = (el) => {
       try {
         const c = parseColor(cs(el).backgroundColor);
@@ -227,7 +225,7 @@
     };
     const rootBgRaw = solidBg(body) || solidBg(html) || null;
     const canvas = rootBgRaw
-      ? (rootBgRaw.a >= 0.99 ? rootBgRaw : compositeOverCanvas(rootBgRaw, defaultCanvas))
+      ? (rootBgRaw.a >= 0.99 ? rootBgRaw : compositeOver(rootBgRaw, defaultCanvas))
       : defaultCanvas;
 
     const w = (win && win.innerWidth) || html.clientWidth || 0;
@@ -308,7 +306,7 @@
             if (!bg) {
               const c = solidBg(cur);
               if (c) {
-                bg = c.a >= 0.99 ? c : compositeOverCanvas(c, canvas);
+                bg = c.a >= 0.99 ? c : compositeOver(c, canvas);
                 surface = cur;
               }
             }
@@ -528,6 +526,8 @@
     VIDEO_PLAYER_SELECTOR,
     COUNTER_INVERTED_ANCESTOR_SELECTOR,
     SKIP_EMOJI_ANCESTOR_SELECTOR,
+    EMBEDDED_MEDIA_SELECTOR,
+    EMBEDDED_MEDIA_TAGS,
     FALLBACK_EMOJI_RE,
     detectPageTheme,
     readDeclaredTheme,

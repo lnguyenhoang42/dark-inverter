@@ -7,6 +7,8 @@
 
   if (window !== window.top) return;
   const FLAG = Symbol.for("dark-inverter.page-hook");
+  // This page-owned flag is forgeable. The hook is payload-free and only avoids slow polling; content.js
+  // retains its stylesheet poll as the correctness fallback if page code suppresses installation.
   if (window[FLAG]) return;
   try {
     Object.defineProperty(window, FLAG, { value: true });

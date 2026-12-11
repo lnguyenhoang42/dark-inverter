@@ -3,6 +3,7 @@
   "use strict";
 
   const matcher = globalThis.DarkInverterMatcher;
+  const colorEngine = globalThis.DarkInverterColor;
   const toggleBtn = document.getElementById("toggle");
   const modeDynamicBtn = document.getElementById("modeDynamic");
   const modeInvertBtn = document.getElementById("modeInvert");
@@ -22,6 +23,23 @@
   const manageBtn = document.getElementById("manage");
   const diagBtn = document.getElementById("diag");
   const ruleInfoEl = document.getElementById("ruleInfo");
+  const previewRatioEl = document.getElementById("previewRatio");
+  const previewBodyEl = document.getElementById("previewBody");
+  const previewBaseEl = document.getElementById("previewBase");
+  const previewAppliedEl = document.getElementById("previewApplied");
+  const previewTagEls = [
+    document.getElementById("previewBaseTag"),
+    document.getElementById("previewAppliedTag"),
+  ];
+
+  // Representative colors for the clarity preview: the engine's dark canvas (#131313) and a muted
+  // secondary-text gray, plus a light-mode canvas for "light" sites. ensureContrast() then renders the
+  // exact color the guard would pick for the selected ratio, so the two rows differ like a real page.
+  const PREVIEW_DARK_CANVAS = { r: 19, g: 19, b: 19, a: 1 };
+  const PREVIEW_LIGHT_CANVAS = { r: 255, g: 255, b: 255, a: 1 };
+  const PREVIEW_DARK_TEXT = { r: 90, g: 90, b: 90, a: 1 };
+  const PREVIEW_LIGHT_TEXT = { r: 140, g: 140, b: 140, a: 1 };
+  const PREVIEW_LABEL_TEXT = { r: 128, g: 128, b: 128, a: 1 };
 
   let selectedMode = "dynamic";
   let refreshSeq = 0;
@@ -58,7 +76,30 @@
     return ratio >= 18 ? `${ratio.toFixed(1)}:1 · Max` : `${ratio.toFixed(1)}:1`;
   }
 
-  function setContrastVisual(level, isSiteOverride) {
+  function cssRgb(color) {
+    return `rgb(${Math.round(color.r)}, ${Math.round(color.g)}, ${Math.round(color.b)})`;
+  }
+
+  /** Paints the before/after sample so the selected clarity level is visible, not just a number. */
+  function updateClarityPreview(level, mode) {
+    if (!previewBodyEl || !colorEngine) return;
+    const light = mode === "light";
+    const canvas = light ? PREVIEW_LIGHT_CANVAS : PREVIEW_DARK_CANVAS;
+    const base = light ? PREVIEW_LIGHT_TEXT : PREVIEW_DARK_TEXT;
+    const ratio = matcher.contrastLevelToRatio(level);
+    const adjusted = ratio > 0 ? colorEngine.ensureContrast(base, canvas, ratio) : base;
+    // Row labels are chrome, not part of the demo: keep them at AA against the shown surface.
+    const label = colorEngine.ensureContrast(PREVIEW_LABEL_TEXT, canvas, 4.5);
+    previewBodyEl.style.background = cssRgb(canvas);
+    previewBaseEl.style.color = cssRgb(base);
+    previewAppliedEl.style.color = cssRgb(adjusted);
+    for (const tag of previewTagEls) {
+      if (tag) tag.style.color = cssRgb(label);
+    }
+    previewRatioEl.textContent = formatContrastReadout(level);
+  }
+
+  function setContrastVisual(level, isSiteOverride, mode) {
     const ratio = matcher.contrastLevelToRatio(level);
     const activeKey = level === "off" ? "off" : level === "AA" || ratio === 4.5 ? "AA" : level === "AAA" || ratio === 7 ? "AAA" : null;
     for (const [key, btn] of Object.entries(contrastBtns)) {
@@ -70,6 +111,7 @@
     }
     contrastLabel.textContent = activeSiteMatched ? "Clarity (this site)" : "Clarity (global)";
     contrastResetBtn.hidden = !(activeSiteMatched && isSiteOverride);
+    updateClarityPreview(level, mode || selectedMode);
   }
 
   function setRuleHint(text) {
@@ -89,7 +131,7 @@
 
   async function refreshState() {
     const seq = ++refreshSeq;
-    const stored = await chrome.storage.local.get(["darkSites", "contrastLevel", "autoContrast"]);
+    const stored = await chrome.storage.local.get(["darkSites", "contrastLevel"]);
     if (seq !== refreshSeq) return;
     const darkSites = stored.darkSites || [];
     const globalContrast = matcher.resolveContrastLevel(stored);
@@ -98,7 +140,7 @@
     if (seq !== refreshSeq) return;
     if (!tab?.url || !matcher.isHttpUrl(tab.url)) {
       activeSiteMatched = false;
-      setContrastVisual(globalContrast, false);
+      setContrastVisual(globalContrast, false, selectedMode);
       toggleBtn.disabled = true;
       modeDynamicBtn.disabled = true;
       modeInvertBtn.disabled = true;
@@ -124,7 +166,8 @@
     const best = matcher.resolveSiteEntry ? matcher.resolveSiteEntry(darkSites, tab.url) : matched[0] || null;
     const settings = best ? { mode: best.mode, detect: best.detect, contrast: best.contrast } : null;
     const effectiveContrast = matcher.resolveContrastLevel(stored, settings ? settings.contrast : null);
-    setContrastVisual(effectiveContrast, Boolean(settings && settings.contrast !== null));
+    const effectiveMode = settings ? settings.mode : selectedMode;
+    setContrastVisual(effectiveContrast, Boolean(settings && settings.contrast !== null), effectiveMode);
     setModeVisual(settings ? settings.mode : selectedMode);
     detectBtn.disabled = !active;
     setSwitchVisual(detectBtn, settings ? settings.detect : true);
@@ -222,7 +265,7 @@
 
   for (const [level, btn] of Object.entries(contrastBtns)) {
     btn.addEventListener("click", async () => {
-      setContrastVisual(level, activeSiteMatched);
+      setContrastVisual(level, activeSiteMatched, selectedMode);
       await saveContrastChoice(level);
     });
   }
@@ -230,7 +273,7 @@
   contrastSlider.addEventListener("input", () => {
     const val = Number(contrastSlider.value);
     const norm = matcher.normalizeSiteContrast(val);
-    setContrastVisual(norm, activeSiteMatched);
+    setContrastVisual(norm, activeSiteMatched, selectedMode);
     if (sliderSaveTimer) clearTimeout(sliderSaveTimer);
     sliderSaveTimer = setTimeout(() => {
       sliderSaveTimer = null;
@@ -245,7 +288,7 @@
     }
     const val = Number(contrastSlider.value);
     const norm = matcher.normalizeSiteContrast(val);
-    setContrastVisual(norm, activeSiteMatched);
+    setContrastVisual(norm, activeSiteMatched, selectedMode);
     await saveContrastChoice(norm);
   });
 

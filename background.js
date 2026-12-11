@@ -34,6 +34,10 @@ const IMAGE_TYPES = new Set([
   "image/x-icon", "image/vnd.microsoft.icon", "image/svg+xml",
 ]);
 let registrationQueue = Promise.resolve();
+// Signature of the registration plan currently installed. Only patterns, excludes and mode decide
+// which script set a site lands in; per-site contrast/detect/tag edits rewrite `darkSites` too and must
+// not unregister/re-register every content script (that would also drop them from open tabs).
+let installedPlanKey = null;
 
 async function unregisterExistingIds(ids) {
   let existingIds = ids;
@@ -62,7 +66,7 @@ async function unregisterExistingIds(ids) {
 async function registerScriptResilient(scriptSpec) {
   try {
     await chrome.scripting.registerContentScripts([scriptSpec]);
-    return;
+    return true;
   } catch (batchErr) {
     const validMatches = [];
     for (const pattern of scriptSpec.matches) {
@@ -86,8 +90,10 @@ async function registerScriptResilient(scriptSpec) {
       await chrome.scripting.registerContentScripts([
         { ...scriptSpec, matches: validMatches },
       ]);
+      return true;
     } else {
       console.warn("[Dark Inverter] Failed to register content script:", batchErr);
+      return false;
     }
   }
 }
@@ -96,6 +102,9 @@ async function syncContentScriptsNow() {
   try {
     const { darkSites = [] } = await chrome.storage.local.get("darkSites");
     const { preloadMatches, conditionalMatches } = matcher.buildRegistrationPlan(darkSites);
+    const planKey = `${preloadMatches.join("\n")}||${conditionalMatches.join("\n")}`;
+    // The plan also covers narrowing (excludes/port/query → conditional), so comparing is enough.
+    if (planKey === installedPlanKey) return;
 
     await unregisterExistingIds([
       PRELOAD_SCRIPT_ID,
@@ -142,15 +151,17 @@ async function syncContentScriptsNow() {
       });
     }
 
+    let registrationComplete = true;
     if (toRegister.length > 0) {
       try {
         await chrome.scripting.registerContentScripts(toRegister);
       } catch {
         for (const spec of toRegister) {
-          await registerScriptResilient(spec);
+          if (!(await registerScriptResilient(spec))) registrationComplete = false;
         }
       }
     }
+    if (registrationComplete) installedPlanKey = planKey;
   } catch (err) {
     console.warn("[Dark Inverter] Failed to sync dynamic content scripts:", err);
   }
@@ -447,15 +458,16 @@ async function updateBadgeForTab(tab, cachedSites) {
 }
 
 async function syncTab(tab, cachedSites) {
-  if (!tab?.id || !matcher.isHttpUrl(tab.url)) return;
+  if (!tab?.id || !matcher.isHttpUrl(tab.url)) return false;
   try {
     await chrome.tabs.sendMessage(tab.id, { type: "sync" });
+    return true;
   } catch {
     const sites =
       cachedSites !== undefined
         ? cachedSites
         : (await chrome.storage.local.get("darkSites")).darkSites || [];
-    if (!matcher.isUrlMatched(sites, tab.url)) return;
+    if (!matcher.isUrlMatched(sites, tab.url)) return true;
     try {
       await chrome.scripting.insertCSS({
         target: { tabId: tab.id },
@@ -468,10 +480,13 @@ async function syncTab(tab, cachedSites) {
       await chrome.scripting
         .executeScript({ target: { tabId: tab.id }, files: [PAGE_HOOK_FILE], world: "MAIN" })
         .catch(() => {});
+      return true;
     } catch {
       // Restricted page or tab closed
+      return false;
     }
   }
+  return false;
 }
 
 async function syncAllTabs() {
@@ -485,11 +500,94 @@ async function syncAllTabs() {
   );
 }
 
+async function syncTabsForSettingsChange(changes) {
+  const { darkSites = [] } = await chrome.storage.local.get("darkSites");
+  const sitesChanged = Boolean(changes.darkSites);
+  const tabs = await chrome.tabs.query({});
+  await Promise.allSettled(
+    tabs.map(async (tab) => {
+      if (!tab?.id || !matcher.isHttpUrl(tab.url)) return;
+      if (sitesChanged) await updateBadgeForTab(tab, darkSites);
+      if (!sitesChanged && !matcher.isUrlMatched(darkSites, tab.url)) return;
+      await syncTab(tab, darkSites);
+    })
+  );
+}
+
+let pendingSettingsChanges = {};
+let settingsSyncTimer = null;
+let settingsSyncRunning = false;
+let lastSettingsSyncAt = 0;
+const syncedTabUrls = new Map();
+function scheduleSettingsSync(changes) {
+  Object.assign(pendingSettingsChanges, changes);
+  if (settingsSyncTimer || settingsSyncRunning) return;
+  const wait = Math.max(0, 200 - (Date.now() - lastSettingsSyncAt));
+  settingsSyncTimer = setTimeout(() => {
+    settingsSyncTimer = null;
+    const pending = pendingSettingsChanges;
+    pendingSettingsChanges = {};
+    lastSettingsSyncAt = Date.now();
+    settingsSyncRunning = true;
+    syncTabsForSettingsChange(pending).catch((err) => {
+      console.warn("[Dark Inverter] Failed to sync settings to tabs:", err);
+    }).finally(() => {
+      settingsSyncRunning = false;
+      if (Object.keys(pendingSettingsChanges).length) scheduleSettingsSync({});
+    });
+  }, wait);
+}
+
 async function toggleDarkForTab(tab) {
   if (!tab?.url || !matcher.isHttpUrl(tab.url)) return;
   const { darkSites = [] } = await chrome.storage.local.get("darkSites");
   const updated = matcher.toggleSiteForUrl(darkSites, tab.url);
   await chrome.storage.local.set({ darkSites: updated });
+}
+
+let overrideWriteQueue = Promise.resolve();
+function mutateStoredOverrides(operation, key, selector, itemOrPatch) {
+  const task = overrideWriteQueue.then(async () => {
+    const { overrides = {} } = await chrome.storage.local.get("overrides");
+    let result;
+    if (operation === "upsert" || operation === "add") {
+      result = matcher.upsertSiteOverride(overrides, key, itemOrPatch, operation === "add");
+    } else if (operation === "remove") {
+      result = matcher.removeSiteOverride(overrides, key, selector);
+    } else if (operation === "update") {
+      result = matcher.updateSiteOverride(overrides, key, selector, itemOrPatch);
+    } else if (operation === "merge") {
+      const merged = matcher.mergeSettingsImport([], overrides, {
+        darkSites: [],
+        overrides: matcher.normalizeOverrides(itemOrPatch),
+      });
+      result = {
+        ok: true,
+        overrides: merged.overrides,
+        added: merged.overridesAdded,
+        existing: merged.overridesExisting,
+      };
+    } else if (operation === "clear") {
+      if (!matcher.isValidOverrideKey(key)) return { ok: false, error: "Invalid override key." };
+      const current = Array.isArray(overrides[key]) ? overrides[key].length : 0;
+      const next = { ...overrides };
+      delete next[key];
+      result = { ok: true, overrides: next, removed: current };
+    } else {
+      return { ok: false, error: "Invalid override operation." };
+    }
+    if (!result.ok) return result;
+    const changed =
+      operation === "remove" ? result.removed :
+      operation === "clear" ? result.removed > 0 :
+      operation === "merge" ? result.added > 0 :
+      true;
+    if (changed) await chrome.storage.local.set({ overrides: result.overrides });
+    const { overrides: _overrides, ...response } = result;
+    return response;
+  });
+  overrideWriteQueue = task.then(() => undefined, () => undefined);
+  return task;
 }
 
 // v2.2: boolean `autoContrast` became `contrastLevel` ("off" | "AA" | "AAA", default "AAA")
@@ -519,14 +617,15 @@ chrome.runtime.onStartup.addListener(async () => {
 });
 
 chrome.tabs.onUpdated.addListener(async (_tabId, changeInfo, tab) => {
-  if (changeInfo.url && changeInfo.status !== "loading") {
-    await syncTab(tab);
-    await updateBadgeForTab(tab);
-  } else if (changeInfo.status === "loading") {
-    await updateBadgeForTab(tab);
-  } else if (changeInfo.status === "complete") {
-    await updateBadgeForTab(tab);
-    await syncTab(tab);
+  if (!changeInfo.url && changeInfo.status !== "loading" && changeInfo.status !== "complete") return;
+  await updateBadgeForTab(tab);
+  if (changeInfo.status === "loading") {
+    syncedTabUrls.delete(_tabId);
+    return;
+  }
+  if (!changeInfo.url && changeInfo.status === "complete" && syncedTabUrls.get(_tabId) === tab.url) return;
+  if (changeInfo.url || changeInfo.status === "complete") {
+    if (await syncTab(tab)) syncedTabUrls.set(_tabId, tab.url);
   }
 });
 
@@ -539,13 +638,21 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   }
 });
 
+chrome.tabs.onRemoved.addListener((tabId) => syncedTabUrls.delete(tabId));
+
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== "local") return;
-  if (!changes.darkSites && !changes.overrides && !changes.contrastLevel && !changes.smartIcons) return;
+  if (
+    !changes.darkSites &&
+    !changes.overrides &&
+    !changes.contrastLevel &&
+    !changes.smartIcons &&
+    !changes.agentBridgeEnabled
+  ) return;
   if (changes.darkSites) {
     await queueSyncContentScripts();
   }
-  await syncAllTabs();
+  scheduleSettingsSync(changes);
 });
 
 chrome.commands.onCommand.addListener(async (command) => {
@@ -571,6 +678,18 @@ function getValidatedTopFrameUrl(sender) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === "override-mutate") {
+    if (sender.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, error: "Invalid extension sender." });
+      return false;
+    }
+    mutateStoredOverrides(msg.operation, msg.key, msg.selector, msg.itemOrPatch).then(
+      (result) => sendResponse(result),
+      (err) => sendResponse({ ok: false, error: err?.message || "Failed to save override." })
+    );
+    return true;
+  }
+
   if (msg?.type === "fetch-css") {
     const pageUrl = getValidatedTopFrameUrl(sender);
     if (!pageUrl) {
@@ -639,29 +758,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const action = msg.action === "keep" || msg.action === "contrast" ? msg.action : "invert";
     const origin = new URL(tabUrl).origin;
 
-    (async () => {
-      try {
-        let { overrides = {} } = await chrome.storage.local.get("overrides");
-        if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) {
-          overrides = {};
-        }
-        if (!Array.isArray(overrides[origin])) {
-          overrides[origin] = [];
-        }
-        const existing = overrides[origin].find((o) => o && o.selector === selector);
-        if (existing) {
-          existing.action = action;
-          existing.enabled = true;
-          await chrome.storage.local.set({ overrides });
-        } else {
-          overrides[origin].push({ selector, tag, action, enabled: true });
-          await chrome.storage.local.set({ overrides });
-        }
-        sendResponse({ ok: true, duplicate: Boolean(existing) });
-      } catch (err) {
-        sendResponse({ ok: false, error: err?.message || "Failed to save override." });
-      }
-    })();
+    mutateStoredOverrides("upsert", origin, null, { selector, tag, action }).then(
+      (result) => sendResponse(result),
+      (err) => sendResponse({ ok: false, error: err?.message || "Failed to save override." })
+    );
     return true;
   }
 });

@@ -67,7 +67,7 @@ There is no build, lint, or test command.
 6. `icon-classifier.js` → `DarkInverterIcons`
 7. `content.js` (top-frame coordinator)
 
-`popup.html` and `options.html` load `site-matcher.js` directly so pattern validation and normalization are shared across background, content scripts, and UI.
+`popup.html` and `options.html` load `site-matcher.js` directly so pattern validation and normalization are shared across background, content scripts, and UI. The popup also loads `color-engine.js`: its clarity preview calls the engine's real `ensureContrast()` on a sample text color, so the "Base → Clarity" rows show the color the guard would actually produce for the selected ratio and target theme. Keep the preview math in the engine — don't approximate it with CSS filters or a second contrast implementation.
 
 ### Engines, gating, and contrast guard (`content.js`)
 - **Theme detection (`dom-processor.js` `detectPageTheme`)**: bundled site `darkHint` → `html`/`body` theme attributes/classes → `<meta name="color-scheme" i>` → computed `color-scheme` (with OS dark check) → 4×4 shadow-piercing `elementFromPoint` luminance grid. With `detect: true` (default), pages already in the target theme are skipped. Users can toggle "Skip if already dark/light" per site, or use `mode: "light"` to flip a dark site to light.
@@ -76,17 +76,22 @@ There is no build, lint, or test command.
   - Colors are rewritten by `color-engine.js` (hex, `rgb`/`hsl`/`oklab`/`oklch`, CSS Color 4 `none`, CSS Nesting, `@media`/`@container` range queries, `var(--x, fallback)`, custom properties, relative translucent overlays, scrim preservation, a dedicated `shadow` role).
   - Inline `style` colors and SVG presentation attributes (`fill`, `stroke`, `stop-color`, `flood-color`) are rewritten reversibly.
   - `icon-classifier.js` (`smartIcons` toggle) samples small icons (`<= 64×64` or thin `<= 8px`) via `createImageBitmap` + `OffscreenCanvas` (or SVG text inspection) and marks dark monochrome glyphs on darkened surfaces with `data-dark-inverter-img="invert"`.
+  - Dynamic element overrides filter the selected element and apply the same filter to nested media so the filters cancel; keep `keep` and `contrast` rules present in both document and shadow-root override sheets.
+  - Settings syncs skip stylesheet rescans unless the target theme or contrast target changes. Do not add a full-document icon rescan to every storage sync; DOM mutations and icon/theme changes schedule the necessary scans.
 - **Invert (fallback; `mode: "invert"`)**:
   - `dark-mode.css` applies `filter: invert(100%) hue-rotate(180deg)` on `html` (not `body`, so `position: fixed` dialogs stay pinned, #6) and handles top-layer `dialog:modal`, `:popover-open`, `:fullscreen` (incl. `body:fullscreen`).
   - Media, video players, `url()` backgrounds, and `<di-emoji>` wrappers are counter-inverted. When `invertSkipped` is true, Invert mode leaves the DOM untouched.
+  - `dark-mode.css` must work before JavaScript at `document_start`, so its player selectors cannot rely on JS-added markers or generated CSS; keep its repeated static lists aligned with `dom-processor.js`.
 - **Auto-Contrast Guard (`contrastLevel`: `"off" | "AA" | "AAA"`, default `"AAA"`)**: batched read-then-write passes in `dynamic-engine.js` with size-aware WCAG targets, mid-luminance background nudging, and media-aware `elementsFromPoint` hit-testing.
 - **Clean teardown:** State lives on `<html>` and elements as `data-dark-inverter*` attributes (`-preload`, `-source`, `-dynamic`, `-override`, `-bg`, `-contrast`, `-emoji`, `-shadow`, `-img`, `-fill`/`-stroke`/`-stop-color`/`-flood-color`, `-fixes`). Disabling or skipping must remove all of them and restore contrast fixes *before* inline styles.
 
 ### Storage (`chrome.storage.local`)
 - **`darkSites`**: array of `{ pattern, tags, mode, detect, contrast, excludes }`. `mode`: `"dynamic" | "invert" | "light"`; `detect`: boolean, default `true`; `contrast`: `null` (inherit) or `"off" | "AA" | "AAA" | number` 3..18. Always pass through `site-matcher.js` normalizers.
 - **`overrides`**: `{ [origin]: [{ selector, tag, action, enabled }] }` (`selector` may cross shadow roots as `host >>> inner`, see `site-matcher.js` `splitDeepSelector`; Options can export/import sites + overrides as JSON via `buildSettingsExport` / `parseSettingsImport` / `mergeSettingsImport`, add-only), from the element picker (`picked` message; `action`: `"invert" | "keep" | "contrast"`) or Options.
+- Override writes must go through the background `override-mutate` message and shared `site-matcher.js` helpers; do not add direct read-modify-write storage paths, which can overwrite concurrent picker/Options changes.
 - **`contrastLevel`**: `"off" | "AA" | "AAA" | number` (legacy `autoContrast: false` migrates to `"off"`; default `"AAA"`).
 - **`smartIcons`**: boolean, default `true`.
+- **`agentBridgeEnabled`**: boolean, default `false`; enables the page-invokable testing bridge and is intentionally excluded from settings export/import.
 
 `background.js` listens to `storage.onChanged` to re-register scripts and push `{ type: "sync" }` to tabs.
 
@@ -94,6 +99,7 @@ There is no build, lint, or test command.
 - `fetch-css` (content → background): proxies cross-origin CSS (`text/css`, 1.5 MB cap, 40-entry LRU).
 - `fetch-image` (content → background): proxies small cross-origin images for pixel classification (`IMAGE_TYPES` allowlist, 512 KB cap).
 - `picked` (content → background): saves an element override.
+- `override-mutate` (Options/content → background): serializes override add/update/remove/clear/import operations to avoid lost updates.
 - `sync` (background → content): re-applies settings in the tab.
 - `page-state` (popup → content): reports current mode/skip state.
 - `override-stats` (popup → content): on-demand override match counts.
@@ -101,7 +107,7 @@ There is no build, lint, or test command.
 
 ### Agent testing / real-site verification
 - Real Reddit (`shreddit-*`) is usually native-dark (`html.theme-dark`), so Dark Inverter skips when `detect` is on. To exercise Dynamic on real Reddit, temporarily switch the page to light (`theme-light` / light `color-scheme`) and restore after; Reddit blocks headless browsers.
-- `content.js` also exposes a small testing bridge for automation that cannot click the extension popup (e.g. page-eval browser tools): dispatch `document.dispatchEvent(new CustomEvent("dark-inverter:command", { detail: { id, op, ... } }))`. The result is JSON in `document.documentElement[data-dark-inverter-agent-result]` and a `dark-inverter:response` event. Ops: `ping`/`state`, `list`, `test {selector}`, `add {selector, action, tag?}`, `remove {selector}`, `clear`. `add/remove/clear` mutate stored overrides for the page origin and re-apply. Intended for local debugging only (page JS on the origin can invoke it).
+- `content.js` exposes the page testing bridge only when the explicit **Page testing bridge** preference is enabled. Dispatch `document.dispatchEvent(new CustomEvent("dark-inverter:command", { detail: { id, op, ... } }))`; results appear in `document.documentElement[data-dark-inverter-agent-result]` and a `dark-inverter:response` event. Ops: `ping`/`state`, `list`, `test {selector}`, `add {selector, action, tag?}`, `remove {selector}`, `clear`. Page scripts can invoke this bridge while enabled, so keep it off during normal browsing.
 - Known #29 finding (live Reddit, 2026-12): a saved deep shadow-DOM override (`host >>> inner`) persisted after reload but did not auto-apply until re-applied; after an active apply, scrolling/newly loaded posts were matched. Re-check this when touching override/shadow-root apply timing.
 
 ### Security-sensitive code (do not regress)
@@ -113,3 +119,4 @@ There is no build, lint, or test command.
   - Use `credentials: "omit"`, strict MIME checks, streamed byte caps, and cancel response bodies on early returns.
 - **Pattern validation**: iterative glob, no regex backtracking; rejects `sub.*.com` and invalid IPv4 octets; supports bracketed IPv6 hosts.
 - **`tabs.onUpdated`**: guards `changeInfo.status !== "loading"` to avoid racing `document_start`.
+- `site-matcher.js` caches normalized site arrays by identity. Treat arrays passed to its matching helpers as immutable; create a new array for storage updates rather than mutating a cached array in place.
