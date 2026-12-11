@@ -199,8 +199,11 @@
         const stats = await chrome.tabs.sendMessage(tab.id, { type: "override-stats" });
         if (seq !== refreshSeq) return;
         if (stats && stats.ok && stats.totalRules > 0) {
+          const elements = Number(stats.matchedElements) || 0;
+          const rules = Number(stats.totalRules) || 0;
           hints.push(
-            `Overrides: ${stats.matchedElements} el (${stats.activeRules}/${stats.totalRules} rules)`
+            `Overrides: ${elements} element${elements === 1 ? "" : "s"} ` +
+              `(${stats.activeRules}/${rules} rule${rules === 1 ? "" : "s"})`
           );
         }
       } catch {
