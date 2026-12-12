@@ -48,20 +48,163 @@
     }
   }
 
-  function mutateOverride(operation, key, selector, itemOrPatch) {
-    return new Promise((resolve) => {
-      try {
-        chrome.runtime.sendMessage(
-          { type: "override-mutate", operation, key, selector, itemOrPatch },
-          (response) => {
-            const error = chrome.runtime.lastError;
-            if (error) resolve({ ok: false, error: error.message || "Override storage is unavailable." });
-            else resolve(response || { ok: false, error: "No response from the background service worker." });
-          }
-        );
-      } catch (err) {
-        resolve({ ok: false, error: err?.message || "Override storage is unavailable." });
+  const CONTEXT_LOST_ERROR =
+    "Dark Inverter was reloaded or updated. Reload this page and try again.";
+
+  function contextWasLost() {
+    return !(chrome.runtime && chrome.runtime.id);
+  }
+
+  // True when a stored overrides map already reflects the requested mutation. Used only after a
+  // transport failure, where the background may have written before its response port closed.
+  function overrideChangeLanded(overrides, operation, key, selector, itemOrPatch) {
+    const list = Array.isArray(overrides[key]) ? overrides[key] : [];
+    if (operation === "remove") {
+      return !list.some((item) => item && item.selector === selector);
+    }
+    if (operation === "add") {
+      const target = itemOrPatch && itemOrPatch.selector ? itemOrPatch.selector : selector;
+      return list.some((item) => item && item.selector === target);
+    }
+    if (operation === "update" && itemOrPatch && typeof itemOrPatch === "object") {
+      if (Object.prototype.hasOwnProperty.call(itemOrPatch, "selector")) {
+        return list.some((item) => item && item.selector === itemOrPatch.selector);
       }
+      const stored = list.find((item) => item && item.selector === selector);
+      if (!stored) return false;
+      if (Object.prototype.hasOwnProperty.call(itemOrPatch, "enabled")) {
+        return Boolean(stored.enabled) === Boolean(itemOrPatch.enabled);
+      }
+      if (Object.prototype.hasOwnProperty.call(itemOrPatch, "action")) {
+        return stored.action === itemOrPatch.action;
+      }
+      if (Object.prototype.hasOwnProperty.call(itemOrPatch, "tag")) {
+        return (stored.tag || "") === (itemOrPatch.tag || "");
+      }
+    }
+    return false;
+  }
+
+  // `chrome.runtime.sendMessage` can report "The message port closed before a response was received."
+  // when the background service worker is restarted mid-call. The write may already have landed, so
+  // reconcile against storage before reporting an error. Only `remove` and the enabled toggle are safe
+  // to resend: a repeated `add` returns "already saved", a repeated rename "not found", and a repeated
+  // import reports nothing new. A stale extension context cannot be retried at all, so report that.
+  function mutateOverride(operation, key, selector, itemOrPatch) {
+    const canRetry =
+      operation === "remove" ||
+      (operation === "update" &&
+        itemOrPatch &&
+        typeof itemOrPatch === "object" &&
+        Object.prototype.hasOwnProperty.call(itemOrPatch, "enabled"));
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let attempts = 0;
+      let retryTimer = null;
+      let mergeBefore = null;
+
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        if (retryTimer) clearTimeout(retryTimer);
+        resolve(result);
+      };
+
+      const readOverrides = async () => {
+        const { overrides = {} } = await chrome.storage.local.get("overrides");
+        return overrides && typeof overrides === "object" ? overrides : {};
+      };
+
+      // Import is add-only, so counts can be reconstructed from the pre-send snapshot.
+      const mergeResult = (overrides) => {
+        let total = 0;
+        let existing = 0;
+        for (const [origin, items] of Object.entries(itemOrPatch || {})) {
+          if (!Array.isArray(items)) continue;
+          const stored = Array.isArray(overrides[origin]) ? overrides[origin] : [];
+          const before = mergeBefore && Array.isArray(mergeBefore[origin]) ? mergeBefore[origin] : [];
+          for (const entry of items) {
+            if (!entry || typeof entry.selector !== "string") continue;
+            total += 1;
+            if (!stored.some((item) => item && item.selector === entry.selector)) return null;
+            if (before.some((item) => item && item.selector === entry.selector)) existing += 1;
+          }
+        }
+        return { ok: true, verified: true, added: total - existing, existing };
+      };
+
+      const reconcile = async (transportError) => {
+        if (contextWasLost()) {
+          finish({ ok: false, error: CONTEXT_LOST_ERROR });
+          return;
+        }
+        let overrides = null;
+        try {
+          overrides = await readOverrides();
+        } catch {
+          // Fall through to the transport error / retry decision.
+        }
+        if (overrides) {
+          if (operation === "merge") {
+            const merged = mergeResult(overrides);
+            if (merged) {
+              finish(merged);
+              return;
+            }
+          } else if (overrideChangeLanded(overrides, operation, key, selector, itemOrPatch)) {
+            finish({
+              ok: true,
+              verified: true,
+              ...(operation === "remove" ? { removed: 1 } : {}),
+            });
+            return;
+          }
+        }
+        if (canRetry && attempts < 2) {
+          retryTimer = setTimeout(sendAttempt, 300);
+          return;
+        }
+        finish({ ok: false, error: transportError });
+      };
+
+      const sendAttempt = () => {
+        attempts += 1;
+        try {
+          chrome.runtime.sendMessage(
+            { type: "override-mutate", operation, key, selector, itemOrPatch },
+            (response) => {
+              if (settled) return;
+              const transportError = chrome.runtime.lastError?.message;
+              if (!transportError && response) {
+                finish(response);
+                return;
+              }
+              reconcile(transportError || "No response from the background service worker.");
+            }
+          );
+        } catch (err) {
+          // A destroyed extension context throws synchronously and retrying cannot recover it.
+          finish({
+            ok: false,
+            error: contextWasLost() ? CONTEXT_LOST_ERROR : err?.message || "Override storage is unavailable.",
+          });
+        }
+      };
+
+      const start = async () => {
+        if (operation === "merge") {
+          try {
+            mergeBefore = await readOverrides();
+          } catch {
+            mergeBefore = null;
+          }
+          if (settled) return;
+        }
+        sendAttempt();
+      };
+
+      start();
     });
   }
 
