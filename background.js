@@ -679,23 +679,13 @@ function getValidatedTopFrameUrl(sender) {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === "override-mutate") {
-    let responded = false;
-    const respond = (result) => {
-      if (responded) return;
-      responded = true;
-      try {
-        sendResponse(result);
-      } catch (err) {
-        console.warn("[Dark Inverter] Failed to return override mutation result:", err);
-      }
-    };
     if (sender.id !== chrome.runtime.id) {
-      respond({ ok: false, error: "Invalid extension sender." });
+      sendResponse({ ok: false, error: "Invalid extension sender." });
       return false;
     }
     mutateStoredOverrides(msg.operation, msg.key, msg.selector, msg.itemOrPatch).then(
-      (result) => respond(result),
-      (err) => respond({ ok: false, error: err?.message || "Failed to save override." })
+      (result) => sendResponse(result),
+      (err) => sendResponse({ ok: false, error: err?.message || "Failed to save override." })
     );
     return true;
   }

@@ -63,6 +63,16 @@ html[data-dark-inverter="on"]:root body di-emoji {
   display: inline-block;
 }
 
+/* The element picker overlay, chooser and status notice are injected by the popup while Invert mode
+   flips the root, so counter-invert them to keep their dark surfaces and green/red status colors. */
+html[data-dark-inverter="on"]:root :is(
+  #dark-inverter-picker-label,
+  #dark-inverter-picker-chooser,
+  [data-dark-inverter-picker-notice]
+) {
+  filter: invert(100%) hue-rotate(180deg) !important;
+}
+
 /* Cancel nested counter-inversion so media inside a counter-inverted player container or wrapper is not triple-inverted */
 html[data-dark-inverter="on"]:root body :where(
   img,
