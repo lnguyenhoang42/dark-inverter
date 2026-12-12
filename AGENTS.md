@@ -9,6 +9,17 @@ Guidance for AI coding agents (Codex, Claude Code, Cursor, Copilot, etc.) workin
 - PRs must **disclose AI assistance**. The README also carries an AI-generated warning banner.
 - UI code renders with `textContent` only. There is no `innerHTML` anywhere; keep it that way.
 
+## UI work: popup and Options
+
+`popup.html` (fixed 210px, borderless compact controls) and `options.html` (fluid, two-column) are hand-written single-file pages. Before changing either, load the **`frontend-design`** skill; load **`modern-web`** when the change touches platform APIs, performance, or accessibility semantics. Both pages share one design system:
+
+- **Tokens by role, in both `:root` blocks.** Shared core, same value in both pages: `--bg`, `--fg`, `--muted`, `--surface`, `--accent`, `--accent-fill`, `--track-off`, `--track-on`, `--knob`, `--on-accent`, `--hover`. Options adds the roles its surfaces need: `--input-bg`, `--border`, `--border-subtle`, `--accent-fill-hover`, `--accent-soft`, `--danger`, `--danger-soft`. Add a role to both `:root` blocks when both pages need it; never a one-off hex inside a rule.
+- **Contrast floors:** body text ≥ 4.5:1, large text ≥ 3:1, control borders and toggle tracks ≥ 3:1 — in light *and* dark. Measure instead of trusting existing values (white on the `#4a90d9` fill is 3.34:1; borders and off-tracks sit near 1.6:1). Darken a fill before placing small text on it.
+- **One switch geometry.** A toggle must look the same in popup and Options: same track radius, knob shape, and travel. Do not let the two pages drift into different switch designs.
+- **Long selectors/patterns** wrap with `overflow-wrap: anywhere`, never `word-break: break-all`, which splits words mid-token and reads as missing text.
+- **States:** default, hover, `:focus-visible`, active, disabled for every control. Wrap any new transition in a `prefers-reduced-motion` guard.
+- **Verify rendered, not read:** popup at 210px; Options at 320px, 768px, and a wide window; light and dark; tab through the page. Report what you saw.
+
 ## Visual ground truth: native dark vs. Dark Inverter
 
 Don't treat theming as a vague "make it dark or light" task, and don't over-engineer hacks to perfect every site on Earth. Evaluate changes against **dual-theme reference sites** (sites with both a native light and a native dark mode):

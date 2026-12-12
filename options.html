@@ -5,39 +5,50 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dark Inverter Settings</title>
 <style>
+  /* Shared design tokens. Keep these roles in the same order and with the same
+     values as popup.html; the two pages are one interface. */
   :root {
+    color-scheme: light dark;
     --bg: #fff;
-    --fg: #222;
-    --muted: #666;
-    --card: #f5f5f5;
+    --fg: #1f1f1f;
+    --muted: #5c5c5c;
+    --surface: #f2f2f2;
     --input-bg: #fff;
-    --border: #d4d4d4;
-    --primary: #4a90d9;
-    --primary-hover: #3b7cc0;
-    --primary-soft: rgba(74, 144, 217, 0.14);
-    --danger: #d93829;
-    --danger-soft: rgba(217, 56, 41, 0.1);
-    --track-off: #ccc;
-    --track-on: #4a90d9;
+    --border: #8a8a8a;
+    --border-subtle: #d4d4d4;
+    --accent: #2f6fab;
+    --accent-fill: #2f6fab;
+    --accent-fill-hover: #275d93;
+    --accent-soft: rgba(47, 111, 171, 0.14);
+    --danger: #b3261e;
+    --danger-soft: rgba(179, 38, 30, 0.1);
+    --track-off: #8a8a8a;
+    --track-on: var(--accent-fill);
     --knob: #fff;
+    --on-accent: #fff;
+    --hover: rgba(0, 0, 0, 0.06);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #1e1e1e;
-      --fg: #e5e5e5;
-      --muted: #a0a0a0;
-      --card: #2a2a2a;
+      --fg: #e8e8e8;
+      --muted: #a8a8a8;
+      --surface: #2a2a2a;
       --input-bg: #181818;
-      --border: #444;
-      --primary-soft: rgba(74, 144, 217, 0.24);
+      --border: #757575;
+      --border-subtle: #444;
+      --accent: #6aa9e0;
+      --accent-soft: rgba(106, 169, 224, 0.18);
       --danger: #f06556;
       --danger-soft: rgba(240, 101, 86, 0.14);
-      --track-off: #555;
+      --track-off: #7a7a7a;
+      --hover: rgba(255, 255, 255, 0.1);
     }
   }
   * { box-sizing: border-box; }
   body {
-    margin: 24px 0;
+    max-width: 1180px;
+    margin: 24px auto;
     padding: 0 clamp(16px, 3vw, 48px) 40px;
     background: var(--bg);
     color: var(--fg);
@@ -49,7 +60,7 @@
   h2 { font-size: 15px; margin: 24px 0 12px; }
   h3 { font-size: 13px; margin: 14px 0 6px; color: var(--muted); font-weight: 600; }
   h3.override-origin { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  h3.override-origin span { word-break: break-all; }
+  h3.override-origin span { overflow-wrap: anywhere; }
 
   .columns {
     display: flex;
@@ -71,7 +82,7 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
-    background: var(--card);
+    background: var(--surface);
     padding: 12px;
     border-radius: 6px;
     margin-bottom: 16px;
@@ -86,15 +97,17 @@
   .prefs > .pref-card { margin-bottom: 0; }
   .pref-title { font-weight: 500; font-size: 13.5px; }
   .pref-desc { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .pref-card > select { flex: 0 0 auto; width: auto; }
   .backup-actions { display: flex; gap: 8px; flex: 0 0 auto; }
   .backup-status { margin: 6px 0 0; font-size: 12px; }
   .backup-status.error { color: var(--danger); }
   @media (max-width: 520px) {
-    .pref-card.backup { flex-direction: column; align-items: stretch; }
+    .pref-card { flex-direction: column; align-items: stretch; }
+    .pref-card > select, .pref-card > .toggle { align-self: flex-start; }
   }
 
   .add-form {
-    background: var(--card);
+    background: var(--surface);
     padding: 12px;
     border-radius: 6px;
     margin-bottom: 12px;
@@ -104,6 +117,7 @@
     flex-wrap: wrap;
     gap: 8px;
   }
+  .form-row + .form-row { margin-top: 8px; }
   .input-pattern { flex: 2 1 220px; }
   .input-tags { flex: 1 1 130px; }
   .input-mode { flex: 0 0 105px; }
@@ -119,7 +133,7 @@
     font-family: inherit;
   }
   input[type="text"]:focus-visible, select:focus-visible {
-    outline: 2px solid var(--primary);
+    outline: 2px solid var(--accent);
     outline-offset: 1px;
   }
   .hint {
@@ -133,7 +147,7 @@
     background: var(--input-bg);
     padding: 1px 4px;
     border-radius: 3px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle);
   }
   .hint-excludes {
     margin: 6px 0 0;
@@ -147,7 +161,7 @@
     background: var(--input-bg);
     padding: 1px 4px;
     border-radius: 3px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle);
   }
   .error-msg {
     margin: 8px 0 0;
@@ -162,7 +176,7 @@
     margin-bottom: 12px;
   }
   .filter-chip {
-    background: var(--card);
+    background: var(--surface);
     border: 1px solid var(--border);
     color: var(--fg);
     border-radius: 999px;
@@ -171,16 +185,16 @@
     cursor: pointer;
   }
   .filter-chip[aria-pressed="true"] {
-    background: var(--primary);
-    border-color: var(--primary);
-    color: #fff;
+    background: var(--accent-fill);
+    border-color: var(--accent-fill);
+    color: var(--on-accent);
   }
 
   .site, .override {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    background: var(--card);
+    background: var(--surface);
     padding: 10px 12px;
     border-radius: 6px;
     margin-bottom: 8px;
@@ -194,7 +208,7 @@
     gap: 4px;
   }
   .site-pattern, .override-selector {
-    word-break: break-all;
+    overflow-wrap: anywhere;
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
     font-size: 13px;
   }
@@ -228,7 +242,7 @@
     color: var(--muted);
   }
   .clarity-row select { width: auto; flex: 0 0 auto; padding: 4px 8px; font-size: 12px; }
-  .clarity-row input[type="range"] { width: 130px; accent-color: var(--primary); cursor: pointer; }
+  .clarity-row input[type="range"] { width: 130px; accent-color: var(--accent); cursor: pointer; }
   .clarity-readout { font-weight: 600; color: var(--fg); min-width: 44px; }
   .mode-badge {
     display: inline-block;
@@ -236,7 +250,7 @@
     font-weight: 500;
     padding: 1px 7px;
     border-radius: 999px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle);
     color: var(--muted);
     background: var(--input-bg);
   }
@@ -245,7 +259,7 @@
     font-size: 11px;
     padding: 1px 7px;
     border-radius: 999px;
-    background: var(--primary-soft);
+    background: var(--accent-soft);
     color: var(--fg);
   }
   .exclude-chip {
@@ -283,12 +297,12 @@
 
   button { font-family: inherit; }
   button:focus-visible {
-    outline: 2px solid var(--primary);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
   .btn-primary {
-    background: var(--primary);
-    color: #fff;
+    background: var(--accent-fill);
+    color: var(--on-accent);
     border: none;
     border-radius: 4px;
     padding: 7px 14px;
@@ -297,7 +311,7 @@
     cursor: pointer;
     white-space: nowrap;
   }
-  .btn-primary:hover { background: var(--primary-hover); }
+  .btn-primary:hover { background: var(--accent-fill-hover); }
   .btn-secondary {
     background: transparent;
     color: var(--fg);
@@ -308,18 +322,18 @@
     cursor: pointer;
     white-space: nowrap;
   }
-  .btn-secondary:hover { background: rgba(128, 128, 128, 0.12); }
+  .btn-secondary:hover { background: var(--hover); }
   .btn-ghost {
     background: none;
     border: none;
-    color: var(--primary);
+    color: var(--accent);
     cursor: pointer;
     font-size: 12px;
     padding: 4px 8px;
     border-radius: 4px;
     white-space: nowrap;
   }
-  .btn-ghost:hover { background: var(--primary-soft); }
+  .btn-ghost:hover { background: var(--accent-soft); }
   .btn-danger {
     background: none;
     border: none;
@@ -345,6 +359,7 @@
   }
   .clear-all:hover { background: var(--danger-soft); }
 
+  /* One switch design across popup and Options: 36x20 pill track, 16px round knob. */
   .toggle {
     position: relative;
     width: 36px;
@@ -358,6 +373,7 @@
     flex-shrink: 0;
   }
   .toggle.on { background: var(--track-on); }
+  .toggle:disabled { opacity: 0.45; cursor: not-allowed; }
   .toggle::after {
     content: "";
     position: absolute;
@@ -370,6 +386,9 @@
     transition: transform 0.2s;
   }
   .toggle.on::after { transform: translateX(16px); }
+  @media (prefers-reduced-motion: reduce) {
+    .toggle, .toggle::after { transition: none; }
+  }
 </style>
 </head>
 <body>
@@ -381,7 +400,7 @@
         <div class="pref-title" id="contrastPrefLabel">Contrast guard</div>
         <div class="pref-desc">Recolors hard-to-read text and links in Dynamic mode. AAA targets 7:1 (4.5:1 for large text) and may soften brand colors; AA targets 4.5:1 (3:1 for large text).</div>
       </div>
-      <select id="contrastLevelSelect" aria-labelledby="contrastPrefLabel" style="flex: 0 0 auto; width: auto;">
+      <select id="contrastLevelSelect" aria-labelledby="contrastPrefLabel">
         <option value="AAA">WCAG AAA</option>
         <option value="AA">WCAG AA</option>
         <option value="off">Off</option>
@@ -448,7 +467,7 @@
           </div>
           <button type="submit" class="btn-primary">Add</button>
         </div>
-        <div class="form-row" style="margin-top: 8px;">
+        <div class="form-row">
           <div class="input-excludes">
             <input
               id="newExcludes"
