@@ -724,6 +724,107 @@
   const VALUE_TOKEN_RE =
     /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)|var\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|#[0-9a-fA-F]{3,8}(?![0-9a-fA-F_-])|rgba?\(\s*[^)]+\)|hsla?\(\s*[^)]+\)|ok(?:lab|lch)\(\s*[^)]+\)|(?<![a-zA-Z0-9_-])(?:lab|lch|hwb|color)\(\s*[^()]+\)|(?<![a-zA-Z0-9_-])[a-zA-Z]{3,20}(?![a-zA-Z0-9_-])/gi;
 
+  function transformNestedAlphaColorFunctions(value, role, targetTheme, opts) {
+    let out = "";
+    let cursor = 0;
+    let quote = "";
+    const protectedColors = [];
+    for (let i = 0; i < value.length; i++) {
+      const ch = value[i];
+      if (quote) {
+        if (ch === "\\" && i + 1 < value.length) {
+          i++;
+          continue;
+        }
+        if (ch === quote) quote = "";
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (value.slice(i, i + 4).toLowerCase() === "url(") {
+        let depth = 1;
+        let urlQuote = "";
+        for (i += 4; i < value.length && depth > 0; i++) {
+          const urlCh = value[i];
+          if (urlCh === "\\" && i + 1 < value.length) {
+            i++;
+            continue;
+          }
+          if (urlQuote) {
+            if (urlCh === urlQuote) urlQuote = "";
+          } else if (urlCh === '"' || urlCh === "'") {
+            urlQuote = urlCh;
+          } else if (urlCh === "(") {
+            depth++;
+          } else if (urlCh === ")") {
+            depth--;
+          }
+        }
+        i--;
+        continue;
+      }
+      const start = /^(rgba?|hsla?)\(/i.exec(value.slice(i, i + 6));
+      if (!start || (i > 0 && /[\w-]/.test(value[i - 1]))) continue;
+      const open = i + start[0].length - 1;
+      let depth = 1;
+      let functionQuote = "";
+      let end = open + 1;
+      for (; end < value.length && depth > 0; end++) {
+        const ch = value[end];
+        if (ch === "\\" && end + 1 < value.length) {
+          end++;
+          continue;
+        }
+        if (functionQuote) {
+          if (ch === functionQuote) functionQuote = "";
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          functionQuote = ch;
+          continue;
+        }
+        if (ch === "(") depth++;
+        else if (ch === ")") depth--;
+      }
+      if (depth !== 0) continue;
+
+      const tokenEnd = end;
+      const token = value.slice(i, tokenEnd);
+      const inner = token.slice(start[1].length + 1, -1);
+      let parens = 0;
+      let slash = -1;
+      for (let j = 0; j < inner.length; j++) {
+        if (inner[j] === "(") parens++;
+        else if (inner[j] === ")") parens--;
+        else if (inner[j] === "/" && parens === 0) {
+          slash = j;
+          break;
+        }
+      }
+      const alpha = slash === -1 ? "" : inner.slice(slash + 1).trim();
+      if (slash !== -1 && /var\(/i.test(alpha)) {
+        const color = parseColor(`${start[1]}(${inner.slice(0, slash).trim()})`);
+        const transformed = color && transformColor(color, role, targetTheme, opts);
+        if (transformed) {
+          out += value.slice(cursor, i);
+          const placeholder = `__DARK_INVERTER_ALPHA_COLOR_${protectedColors.length}__`;
+          out += placeholder;
+          protectedColors.push(
+            `rgb(${Math.round(transformed.r)} ${Math.round(transformed.g)} ${Math.round(transformed.b)} / ${alpha})`
+          );
+          cursor = tokenEnd;
+          i = tokenEnd - 1;
+        }
+      }
+    }
+    return {
+      value: cursor ? out + value.slice(cursor) : value,
+      protectedColors,
+    };
+  }
+
   function transformVarFallback(varToken, role, targetTheme, opts) {
     const inner = varToken.slice(4, -1);
     const commaIdx = inner.indexOf(",");
@@ -747,8 +848,9 @@
 
   function transformValueColors(value, role, targetTheme, opts) {
     if (typeof value !== "string" || !value) return value;
-    let changed = false;
-    const out = value.replace(VALUE_TOKEN_RE, (token) => {
+    const nested = transformNestedAlphaColorFunctions(value, role, targetTheme, opts);
+    let changed = nested.value !== value;
+    let out = nested.value.replace(VALUE_TOKEN_RE, (token) => {
       if (token[0] === '"' || token[0] === "'") return token;
       const lower = token.toLowerCase();
       if (lower.startsWith("url(")) {
@@ -768,6 +870,11 @@
       if (formatted !== lower) changed = true;
       return formatted;
     });
+    if (nested.protectedColors.length) {
+      out = out.replace(/__DARK_INVERTER_ALPHA_COLOR_(\d+)__/g, (_token, index) => {
+        return nested.protectedColors[Number(index)] || _token;
+      });
+    }
     return changed ? out : value;
   }
 
@@ -785,6 +892,23 @@
     return { color: { r, g, b, a: 1 }, sep: m[2] === "," ? ", " : " " };
   }
 
+  const HSL_CHANNEL_TRIPLET_RE =
+    /^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:deg)?(?:\s*,\s*|\s+)([+-]?(?:\d+(?:\.\d*)?|\.\d+))%(?:\s*,\s*|\s+)([+-]?(?:\d+(?:\.\d*)?|\.\d+))%\s*$/i;
+
+  function parseHslChannelTriplet(val) {
+    const m = HSL_CHANNEL_TRIPLET_RE.exec(val);
+    if (!m) return null;
+    const h = Number(m[1]);
+    const s = Number(m[2]);
+    const l = Number(m[3]);
+    if (!Number.isFinite(h) || s < 0 || s > 100 || l < 0 || l > 100) return null;
+    return {
+      color: { ...hslToRgb(h, s / 100, l / 100), a: 1 },
+      sep: val.includes(",") ? ", " : " ",
+      value: val.trim(),
+    };
+  }
+
   /** New triplet text for a channel-triplet custom property, or null when it is left alone. */
   function transformChannelTriplet(propLower, triplet, targetTheme, opts) {
     // Only a name that says what the color is for: bare number triplets are also offsets, ratios and so on
@@ -796,6 +920,19 @@
     const before = [r, g, b].join(triplet.sep);
     const after = [next.r, next.g, next.b].map((n) => clamp(Math.round(n), 0, 255)).join(triplet.sep);
     return after !== before ? after : null;
+  }
+
+  function transformHslChannelTriplet(triplet, role, targetTheme, opts) {
+    if (!role) return null;
+    const next = transformColor(triplet.color, role, targetTheme, opts);
+    if (!next) return null;
+    const { h, s, l } = rgbToHsl(next.r, next.g, next.b);
+    const channels = [h, s * 100, l * 100].map((n, i) => {
+      const value = Number(n.toFixed(2));
+      return i === 0 ? String(value) : `${value}%`;
+    });
+    const transformed = channels.join(triplet.sep);
+    return transformed !== triplet.value ? transformed : null;
   }
 
   function extractFirstColorFromValue(value, depth = 0) {
@@ -930,6 +1067,21 @@
     if (triplet) {
       const next = transformChannelTriplet(prop, triplet, targetTheme, opts);
       return next === null ? null : [[prop, next]];
+    }
+    const hslTriplet = parseHslChannelTriplet(val);
+    if (hslTriplet) {
+      const role = inferCustomPropertyRole(prop, hslTriplet.color, targetTheme);
+      if (!role) return null;
+      const nextVal = transformHslChannelTriplet(hslTriplet, role, targetTheme, opts);
+      const pairs = nextVal ? [[prop, nextVal]] : [];
+      if (customPropertyNameRole(prop) === undefined && !propLower.startsWith("--dark-inverter-")) {
+        for (const variantRole of ["bg", "text"]) {
+          if (variantRole === role) continue;
+          const variantVal = transformHslChannelTriplet(hslTriplet, variantRole, targetTheme, opts);
+          if (variantVal && variantVal !== val) pairs.push([roleVariantName(prop, variantRole), variantVal]);
+        }
+      }
+      return pairs.length ? pairs : null;
     }
     if (!isColorLikeCustomPropValue(val)) return null;
     const sample = extractFirstColorFromValue(val);

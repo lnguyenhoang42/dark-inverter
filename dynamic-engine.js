@@ -93,8 +93,8 @@
     if (targetTheme === "skip") return "";
     if (targetTheme === "light") {
       return [
-        'html[data-dark-inverter-dynamic="light"] { background-color: #fafafa; color: #171717; color-scheme: light; }',
-        ':where(html[data-dark-inverter-dynamic="light"] body) { background-color: #fafafa; color: #171717; }',
+        'html[data-dark-inverter-dynamic="light"] { background-color: #fafafa !important; color: #171717 !important; color-scheme: light; }',
+        ':where(html[data-dark-inverter-dynamic="light"] body) { background-color: #fafafa !important; color: #171717 !important; }',
         ':where(html[data-dark-inverter-dynamic="light"] a) { color: #174bbe; }',
         ':where(html[data-dark-inverter-dynamic="light"] input, html[data-dark-inverter-dynamic="light"] textarea, html[data-dark-inverter-dynamic="light"] select) { background-color: #ffffff; color: #171717; caret-color: #171717; border-color: #cccccc; }',
         ':where(html[data-dark-inverter-dynamic="light"] input::placeholder, html[data-dark-inverter-dynamic="light"] textarea::placeholder) { color: #575757; opacity: 1; }',
@@ -102,9 +102,9 @@
       ].join("\n");
     }
     return [
-      'html[data-dark-inverter-dynamic="dark"] { background-color: #131313; color: #e4e4e4; color-scheme: dark; }',
+      'html[data-dark-inverter-dynamic="dark"] { background-color: #131313 !important; color: #e4e4e4 !important; color-scheme: dark; }',
       'html[data-dark-inverter-dynamic="dark"] iframe { color-scheme: normal; }',
-      ':where(html[data-dark-inverter-dynamic="dark"] body) { background-color: #131313; color: #e4e4e4; }',
+      ':where(html[data-dark-inverter-dynamic="dark"] body) { background-color: #131313 !important; color: #e4e4e4 !important; }',
       ':where(html[data-dark-inverter-dynamic="dark"] a) { color: #7cb4ff; }',
       ':where(html[data-dark-inverter-dynamic="dark"] input, html[data-dark-inverter-dynamic="dark"] textarea, html[data-dark-inverter-dynamic="dark"] select) { background-color: #1e1e1e; color: #e4e4e4; caret-color: #e4e4e4; border-color: #3a3a3a; }',
       ':where(html[data-dark-inverter-dynamic="dark"] input::placeholder, html[data-dark-inverter-dynamic="dark"] textarea::placeholder) { color: #ababab; opacity: 1; }',
