@@ -13,6 +13,8 @@
 //                   their subtree is also left out of color rewriting so it is not flipped twice
 //   noCounterInvert Invert mode: elements that must invert with the page instead of being counter-inverted
 //   ignoreInline    Dynamic mode: elements whose inline style / SVG color attributes must stay as authored
+//   clearBackgroundImage Dynamic mode: decorative background layers that stay light behind recolored text
+//   clearBackgroundImagePseudo Dynamic mode: decorative pseudo-element background layers that remain light
 (function (root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) {
@@ -80,6 +82,26 @@
         'symbol[id^="wds-brand-other"] *',
       ],
     },
+    {
+      // Team Fortress Wiki uses light background images and gradients on its page, article, header,
+      // tabs, and footer surfaces. Dynamic mode recolors text and underlying colors but deliberately
+      // preserves those background layers, leaving light text on pale surfaces. These are UI textures,
+      // not article images.
+      patterns: ["wiki.teamfortress.com"],
+      clearBackgroundImage: [
+        "body.mediawiki",
+        "#content",
+        "#mw-page-base",
+        "#mw-head-base",
+        "#p-search",
+        "#footer",
+        "div.vectorTabs ul li span",
+      ],
+      clearBackgroundImagePseudo: [
+        "div.vectorTabs ul li:not([data-dark-inverter-override])::before",
+        "div.vectorTabs ul li:not([data-dark-inverter-override])::after",
+      ],
+    },
   ];
 
   const EMPTY = Object.freeze({
@@ -87,6 +109,8 @@
     invert: Object.freeze([]),
     noCounterInvert: Object.freeze([]),
     ignoreInline: Object.freeze([]),
+    clearBackgroundImage: Object.freeze([]),
+    clearBackgroundImagePseudo: Object.freeze([]),
   });
 
   /**
@@ -95,7 +119,14 @@
    */
   function resolveSiteFixes(url, matcher) {
     if (!matcher || typeof matcher.matchesSitePattern !== "function" || typeof url !== "string") return EMPTY;
-    const out = { darkHints: [], invert: [], noCounterInvert: [], ignoreInline: [] };
+    const out = {
+      darkHints: [],
+      invert: [],
+      noCounterInvert: [],
+      ignoreInline: [],
+      clearBackgroundImage: [],
+      clearBackgroundImagePseudo: [],
+    };
     let matched = false;
     for (const fix of SITE_FIXES) {
       let hit = false;
@@ -115,6 +146,8 @@
       if (fix.invert) out.invert.push(...fix.invert);
       if (fix.noCounterInvert) out.noCounterInvert.push(...fix.noCounterInvert);
       if (fix.ignoreInline) out.ignoreInline.push(...fix.ignoreInline);
+      if (fix.clearBackgroundImage) out.clearBackgroundImage.push(...fix.clearBackgroundImage);
+      if (fix.clearBackgroundImagePseudo) out.clearBackgroundImagePseudo.push(...fix.clearBackgroundImagePseudo);
     }
     return matched ? out : EMPTY;
   }
@@ -134,6 +167,18 @@
       const list = fixes.noCounterInvert.join(", ");
       rules.push(
         `html[data-dark-inverter="on"]:root body :where(${list}):not([data-dark-inverter-override]), html[data-dark-inverter="on"]:root body :where(${list}) :where(img, [data-dark-inverter-bg]):not([data-dark-inverter-override]) { filter: none !important; }`
+      );
+    }
+    if (fixes.clearBackgroundImage && fixes.clearBackgroundImage.length > 0) {
+      // :is() keeps the strongest selector specificity (notably #content), so this beats the site's
+      // important background shorthand on that element as well as its lower-specificity body rule.
+      rules.push(
+        `html[data-dark-inverter-dynamic="dark"] :is(${fixes.clearBackgroundImage.join(", ")}):not([data-dark-inverter-override]) { background-image: none !important; }`
+      );
+    }
+    if (fixes.clearBackgroundImagePseudo && fixes.clearBackgroundImagePseudo.length > 0) {
+      rules.push(
+        `${fixes.clearBackgroundImagePseudo.map((selector) => `html[data-dark-inverter-dynamic="dark"] ${selector}`).join(", ")} { background-image: none !important; }`
       );
     }
     return rules.join("\n");

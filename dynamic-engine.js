@@ -133,6 +133,23 @@
     return false;
   }
 
+  function isSmallInteractiveMaskIcon(el, getCSFn) {
+    if (!el || typeof el.closest !== "function" || !el.closest('a, button, [role="button"], [role="link"]')) {
+      return false;
+    }
+    try {
+      const rect = el.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0 || Math.max(rect.width, rect.height) > 64) return false;
+      const cs = getCSFn(el);
+      return Boolean(
+        (cs.maskImage && cs.maskImage !== "none") ||
+        (cs.webkitMaskImage && cs.webkitMaskImage !== "none")
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function createDynamicEngine({ doc, win, colorEngine, domProcessor, getComputedStyleFn, fetchCss }) {
     const d = doc || document;
     const w = win || (typeof window !== "undefined" ? window : null);
@@ -1627,7 +1644,9 @@
         if (checked >= MAX_CONTRAST_SCAN) break;
         if (isProtectedElement(el)) continue;
         const isInput = isTextFormControl(el);
-        if (!isInput && !hasDirectNonWhitespaceText(el)) continue;
+        const hasText = hasDirectNonWhitespaceText(el);
+        const isMaskIcon = targetTheme === "dark" && !isInput && !hasText && isSmallInteractiveMaskIcon(el, getCS);
+        if (!isInput && !hasText && !isMaskIcon) continue;
 
         let cs;
         try {
@@ -1636,6 +1655,31 @@
           continue;
         }
         if (cs.display === "none" || cs.visibility === "hidden") continue;
+
+        // CSS mask icons are monochrome glyphs painted with background-color. Keep them in step with
+        // their control text, and enforce the non-text 3:1 contrast floor on dark surfaces.
+        if (isMaskIcon) {
+          const iconFg = colorEngine.parseColor(cs.backgroundColor);
+          if (!iconFg || iconFg.a < 0.2 || !el.parentElement) continue;
+          const bg = getEffectiveBackground(el.parentElement);
+          if (!bg) continue;
+          const ratio = colorEngine.effectiveContrast(iconFg, bg);
+          if (ratio >= 3) continue;
+          let textColor = null;
+          try {
+            textColor = colorEngine.parseColor(getCS(el.parentElement).color);
+          } catch {
+            textColor = null;
+          }
+          const parentText = textColor && colorEngine.effectiveContrast(textColor, bg) >= 3
+            ? textColor
+            : colorEngine.ensureContrast(iconFg, bg, 3);
+          if (colorEngine.effectiveContrast(parentText, bg) > ratio) {
+            pendingWrites.push({ el, isMaskIcon: true, formatted: colorEngine.formatColor(parentText) });
+          }
+          checked++;
+          continue;
+        }
 
         // For form inputs, prefer -webkit-text-fill-color if set, else color
         const rawFg = (isInput && cs.webkitTextFillColor) || cs.color;
@@ -1699,12 +1743,19 @@
       }
 
       // Batched WRITE phase
-      for (const { el, isInput, formatted, formattedBg, bgOnly } of pendingWrites) {
+      for (const { el, isInput, isMaskIcon, formatted, formattedBg, bgOnly } of pendingWrites) {
         if (bgOnly) {
           // The badge/button box behind white text (planWhiteOnAccent)
           snapshotContrastProps(el, ["background-color"]);
           el.style.setProperty("background-color", formattedBg, "important");
           if (!el.hasAttribute("data-dark-inverter-contrast")) el.setAttribute("data-dark-inverter-contrast", "1");
+          markOwnStyle(el);
+          continue;
+        }
+        if (isMaskIcon) {
+          snapshotContrastProps(el, ["background-color"]);
+          el.style.setProperty("background-color", formatted, "important");
+          el.setAttribute("data-dark-inverter-contrast", "1");
           markOwnStyle(el);
           continue;
         }
