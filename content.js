@@ -92,8 +92,8 @@
   // Attribute/text churn (hover classes, clocks, carousels) is rate limited: after this many
   // re-check batches inside the window, attribute changes are ignored until it ends, then one
   // full re-check runs to catch up.
-  const ATTR_BURST_LIMIT = 50;
-  const ATTR_BURST_WINDOW_MS = 10000;
+  const ATTR_BURST_LIMIT = 200;
+  const ATTR_BURST_WINDOW_MS = 2000;
   let attrBurstStart = 0;
   let attrBurstCount = 0;
   let attrPausedUntil = 0;
@@ -102,10 +102,10 @@
   // (MAIN world) signals them; a slow poll is the fallback when the hook is unavailable.
   const PAGE_SHEETS_EVENT = "dark-inverter:sheets";
   const PAGE_SHADOW_EVENT = "dark-inverter:shadow";
-  const SHEET_POLL_MS = 1500;
+  const SHEET_POLL_MS = 600;
   // With page-hook.js confirmed, the poll only backs up what it cannot see (direct rule.style edits),
   // so it runs far less often: it re-hashes every adopted sheet in every tracked shadow root.
-  const SHEET_POLL_HOOKED_MS = 10000;
+  const SHEET_POLL_HOOKED_MS = 2000;
   const PAGE_HOOK_PING_EVENT = "dark-inverter:ping";
   const PAGE_HOOK_PONG_EVENT = "dark-inverter:pong";
   const AGENT_COMMAND_EVENT = "dark-inverter:command";
@@ -1042,7 +1042,7 @@
             applyOverrides();
           }
         });
-    }, 120);
+    }, 40);
   }
 
   function handleDynamicMutations(mutations) {
