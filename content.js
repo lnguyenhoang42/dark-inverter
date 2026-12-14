@@ -81,6 +81,9 @@
   let dynamicStylesDirty = false;
   const dynamicPendingRoots = new Set();
   const dynamicDirtyShadowRoots = new Set();
+  const pendingContrastStateRoots = new Set();
+  let contrastStateFrame = null;
+  let contrastStateFrameUsesRaf = false;
   const dynamicObservedRoots = new Set(); // document element + shadow roots watched by dynamicObserver
   const DYNAMIC_OBSERVER_OPTIONS = {
     childList: true,
@@ -862,16 +865,75 @@
     const tag = el.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable) {
       dynamicEngine.runAutoContrast(el);
+    } else {
+      queueContrastStateRoots(el, e.relatedTarget);
     }
+  }
+
+  // Recheck only nearby interactive controls when pseudo-class styles change. This catches hover and
+  // keyboard focus colors that differ from the base state without rescanning the document per event.
+  const CONTRAST_STATE_CONTROL_SELECTOR =
+    'a, button, input, textarea, select, label, summary, [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="tab"], [contenteditable="true"]';
+
+  function getContrastStateControl(node) {
+    const el = node && node.nodeType === 1 ? node : node && node.parentElement;
+    return el && typeof el.closest === "function" ? el.closest(CONTRAST_STATE_CONTROL_SELECTOR) : null;
+  }
+
+  function flushContrastStateRoots() {
+    contrastStateFrame = null;
+    const roots = Array.from(pendingContrastStateRoots);
+    pendingContrastStateRoots.clear();
+    if (currentMode !== "dynamic" || !dynamicEngine || contrastLevel === "off") return;
+    for (const root of roots) {
+      if (root.isConnected) dynamicEngine.runAutoContrast(root);
+    }
+  }
+
+  function queueContrastStateRoots(targetNode, relatedNode) {
+    if (currentMode !== "dynamic" || !dynamicEngine || contrastLevel === "off") return;
+    const target = getContrastStateControl(targetNode);
+    const related = getContrastStateControl(relatedNode);
+    if (target === related) return;
+    if (target) pendingContrastStateRoots.add(target);
+    if (related) pendingContrastStateRoots.add(related);
+    if (pendingContrastStateRoots.size === 0 || contrastStateFrame !== null) return;
+    contrastStateFrameUsesRaf = typeof window.requestAnimationFrame === "function";
+    contrastStateFrame = contrastStateFrameUsesRaf
+      ? window.requestAnimationFrame(flushContrastStateRoots)
+      : window.setTimeout(flushContrastStateRoots, 16);
+  }
+
+  function onDynamicPointerState(e) {
+    queueContrastStateRoots(e.target, e.relatedTarget);
+  }
+
+  function onDynamicFocusOut(e) {
+    queueContrastStateRoots(e.target, e.relatedTarget);
+  }
+
+  function clearContrastStateRoots() {
+    pendingContrastStateRoots.clear();
+    if (contrastStateFrame === null) return;
+    if (contrastStateFrameUsesRaf && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(contrastStateFrame);
+    } else {
+      window.clearTimeout(contrastStateFrame);
+    }
+    contrastStateFrame = null;
   }
 
   function disableDynamicMode() {
     stopAllObservers();
     if (typeof document.removeEventListener === "function") {
       document.removeEventListener("focusin", onDynamicFocusIn, true);
+      document.removeEventListener("focusout", onDynamicFocusOut, true);
+      document.removeEventListener("pointerover", onDynamicPointerState, true);
+      document.removeEventListener("pointerout", onDynamicPointerState, true);
       document.removeEventListener(PAGE_SHEETS_EVENT, onPageSheetsEvent, true);
       document.removeEventListener(PAGE_SHADOW_EVENT, onPageShadowEvent, true);
     }
+    clearContrastStateRoots();
     clearOverrides();
     removeOverrideStyle();
     if (iconClassifier) iconClassifier.setState({ enabled: false });
@@ -1153,6 +1215,9 @@
     }
     if (typeof document.addEventListener === "function") {
       document.addEventListener("focusin", onDynamicFocusIn, true);
+      document.addEventListener("focusout", onDynamicFocusOut, true);
+      document.addEventListener("pointerover", onDynamicPointerState, true);
+      document.addEventListener("pointerout", onDynamicPointerState, true);
       document.addEventListener(PAGE_SHEETS_EVENT, onPageSheetsEvent, true);
       document.addEventListener(PAGE_SHADOW_EVENT, onPageShadowEvent, true);
     }
