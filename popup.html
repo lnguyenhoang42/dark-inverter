@@ -265,6 +265,23 @@
   @media (prefers-reduced-motion: reduce) {
     .toggle, .toggle::after, .mode-btn { transition: none; }
   }
+  /* Forced colors (Windows High Contrast) replace author backgrounds with system colors, which made the
+     switch track, its knob and the selected segment the same color as the page. Redraw them with system
+     colors; keep this block in step with options.html. The selected segment opts out because Chrome paints
+     a Canvas backplate behind its text; the preview opts out because its colors are what it shows. */
+  @media (forced-colors: active) {
+    .toggle { border: 1px solid ButtonText; }
+    .toggle::after { top: 1px; left: 1px; background: ButtonText; }
+    .toggle.on { background: Highlight; border-color: Highlight; }
+    .toggle.on::after { background: HighlightText; }
+    .mode-group, #pick, #diag { border: 1px solid ButtonText; }
+    .mode-btn[aria-pressed="true"] {
+      forced-color-adjust: none;
+      background: Highlight;
+      color: HighlightText;
+    }
+    .clarity-preview-body { forced-color-adjust: none; }
+  }
 </style>
 </head>
 <body>

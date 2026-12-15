@@ -25,6 +25,10 @@
   const importBtn = document.getElementById("importBtn");
   const importFileInput = document.getElementById("importFile");
   const backupStatusEl = document.getElementById("backupStatus");
+  const sitesHeadingEl = document.getElementById("sitesHeading");
+  const overridesHeadingEl = document.getElementById("overridesHeading");
+  const sitesSectionEl = siteListEl.closest("section");
+  const overridesSectionEl = overrideListEl.closest("section");
 
   let activeTagFilter = null;
   let editingPattern = null;
@@ -36,6 +40,40 @@
     if (!clearAllArmed) return;
     clearAllArmed = false;
     clearAllBtn.textContent = "Clear All Sites";
+  }
+
+  // Rebuilding a list replaces its controls, and a focused control that leaves the DOM drops keyboard
+  // focus to <body>. Rebuilt controls carry data-focus-key (the same string on every render) and, inside a
+  // [data-row], data-focus-kind. A form that replaces a row names the control to return to with
+  // data-focus-return. Capture before the rebuild, restore after it.
+  const focusKey = (...parts) => JSON.stringify(parts);
+
+  function captureFocus(container) {
+    const el = document.activeElement;
+    if (!el || el === document.body || !container.contains(el)) return null;
+    const row = el.closest("[data-row]");
+    return {
+      el,
+      key: el.dataset.focusKey || el.closest("[data-focus-return]")?.dataset.focusReturn || "",
+      kind: el.dataset.focusKind || "",
+      rowIndex: row ? Array.from(container.querySelectorAll("[data-row]")).indexOf(row) : -1,
+    };
+  }
+
+  function restoreFocus(container, saved, fallback) {
+    if (!saved) return;
+    // Still focused and visible: the rebuild did not touch it (e.g. typing in an add form).
+    if (saved.el.isConnected && !saved.el.closest("[hidden]") && document.activeElement === saved.el) return;
+    let target = saved.key
+      ? Array.from(container.querySelectorAll("[data-focus-key]")).find((n) => n.dataset.focusKey === saved.key)
+      : null;
+    // The control's row is gone (removed): land on the same kind of control in the row that took its place.
+    if (!target && saved.kind && saved.rowIndex >= 0) {
+      const rows = container.querySelectorAll("[data-row]");
+      const row = rows[Math.min(saved.rowIndex, rows.length - 1)];
+      target = row ? row.querySelector(`[data-focus-kind="${saved.kind}"]`) : null;
+    }
+    (target && !target.closest("[hidden]") ? target : fallback)?.focus();
   }
 
   function showError(el, msg) {
@@ -271,6 +309,7 @@
       btn.className = "filter-chip";
       btn.textContent = label;
       btn.setAttribute("aria-pressed", activeTagFilter === filterKey ? "true" : "false");
+      btn.dataset.focusKey = focusKey("tag", filterKey);
       btn.addEventListener("click", () => {
         activeTagFilter = filterKey;
         renderSites();
@@ -288,6 +327,8 @@
     const form = document.createElement("form");
     form.className = "site-edit-form";
     form.noValidate = true;
+    // Save, Cancel and Escape rebuild the list: return focus to this site's Edit button.
+    form.dataset.focusReturn = focusKey("site", site.pattern, "edit");
 
     const row = document.createElement("div");
     row.className = "form-row";
@@ -299,6 +340,7 @@
     patternInput.value = site.pattern;
     patternInput.placeholder = "Domain or URL pattern (e.g. https://*.example.com/tag/*)";
     patternInput.setAttribute("aria-label", "Edit domain or URL pattern");
+    patternInput.dataset.focusKey = form.dataset.focusReturn;
     patternWrap.appendChild(patternInput);
 
     const tagsWrap = document.createElement("div");
@@ -519,6 +561,9 @@
       ) {
         activeTagFilter = null;
       }
+      // The pattern may have changed: return to the Edit button under its new name.
+      form.dataset.focusReturn = focusKey("site", parsed.normalized, "edit");
+      patternInput.dataset.focusKey = form.dataset.focusReturn;
       await chrome.storage.local.set({ darkSites: updated });
       renderSites();
     });
@@ -570,8 +615,12 @@
       metaList.appendChild(chip);
     }
 
-    // Exclude chips
+    // Exclude chips, introduced in text: their tint alone was all that set them apart from tags
     if (site.excludes && site.excludes.length) {
+      const exceptLabel = document.createElement("span");
+      exceptLabel.className = "exclude-label";
+      exceptLabel.textContent = "except";
+      metaList.appendChild(exceptLabel);
       for (const ex of site.excludes) {
         const chip = document.createElement("span");
         chip.className = "exclude-chip";
@@ -591,6 +640,8 @@
     editBtn.className = "btn-ghost";
     editBtn.textContent = "Edit";
     editBtn.setAttribute("aria-label", `Edit ${site.pattern}`);
+    editBtn.dataset.focusKey = focusKey("site", site.pattern, "edit");
+    editBtn.dataset.focusKind = "edit";
     editBtn.addEventListener("click", () => {
       resetClearAllArm();
       editingPattern = site.pattern;
@@ -602,6 +653,8 @@
     removeBtn.className = "btn-danger";
     removeBtn.textContent = "Remove";
     removeBtn.setAttribute("aria-label", `Remove ${site.pattern}`);
+    removeBtn.dataset.focusKey = focusKey("site", site.pattern, "remove");
+    removeBtn.dataset.focusKind = "remove";
     removeBtn.addEventListener("click", async () => {
       resetClearAllArm();
       const { darkSites = [] } = await chrome.storage.local.get("darkSites");
@@ -613,9 +666,20 @@
       if (editingPattern === site.pattern) editingPattern = null;
       await chrome.storage.local.set({ darkSites: updated });
       if (deletingWhileEditingOther) {
-        removeBtn.closest(".site")?.remove();
+        // No rebuild here (the open edit form must survive), so move focus off the removed row by hand.
+        const row = removeBtn.closest(".site");
+        const hadFocus = document.activeElement === removeBtn;
+        const neighbor = row?.nextElementSibling || row?.previousElementSibling;
+        row?.remove();
         renderTagFilter(updated);
         clearAllBtn.hidden = updated.length === 0;
+        if (hadFocus) {
+          (
+            neighbor?.querySelector('[data-focus-kind="remove"]') ||
+            neighbor?.querySelector("[data-focus-key]") ||
+            sitesHeadingEl
+          ).focus();
+        }
       }
     });
 
@@ -654,8 +718,12 @@
     const { darkSites = [] } = await chrome.storage.local.get("darkSites");
     if (seq !== sitesRenderSeq) return;
 
-    const sites = matcher.normalizeSites(darkSites);
+    const focus = captureFocus(sitesSectionEl);
+    buildSiteList(matcher.normalizeSites(darkSites));
+    restoreFocus(sitesSectionEl, focus, sitesHeadingEl);
+  }
 
+  function buildSiteList(sites) {
     renderTagFilter(sites);
     siteListEl.replaceChildren();
     clearAllBtn.hidden = sites.length === 0;
@@ -678,6 +746,7 @@
     for (const site of visibleSites) {
       const div = document.createElement("div");
       div.className = "site";
+      div.dataset.row = "";
       if (editingPattern === site.pattern) {
         div.appendChild(buildEditRow(site));
       } else {
@@ -722,11 +791,102 @@
     }
   }
 
+  let selectorEditSeq = 0;
+
+  /**
+   * Swaps an override's selector for an input. An invalid value, or a save that fails, keeps the input open
+   * with the error beside it, so what was typed is not lost. Escape or an unchanged value puts the text back.
+   */
+  function startSelectorEdit(row, selectorSpan, origin, item) {
+    const open = row.querySelector(".override-edit input");
+    if (open) {
+      open.focus();
+      return;
+    }
+    const editKey = focusKey("ov", origin, item.selector, "edit");
+    const wrap = document.createElement("div");
+    wrap.className = "override-edit";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = item.selector;
+    input.setAttribute("aria-label", `Edit selector ${item.selector}`);
+    input.dataset.focusKey = editKey;
+    const errorEl = document.createElement("p");
+    errorEl.className = "error-msg";
+    errorEl.id = `ovEditError${++selectorEditSeq}`;
+    errorEl.setAttribute("role", "alert");
+    errorEl.hidden = true;
+    input.setAttribute("aria-describedby", errorEl.id);
+    wrap.append(input, errorEl);
+    selectorSpan.replaceWith(wrap);
+    input.focus();
+    input.select();
+
+    let closed = false;
+    let saving = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      renderOverrides();
+    };
+    const fail = (message) => {
+      input.dataset.focusKey = editKey;
+      input.setAttribute("aria-invalid", "true");
+      showError(errorEl, message);
+    };
+    const commit = async () => {
+      if (closed || saving) return;
+      const nextSel = input.value.trim();
+      if (!nextSel || nextSel === item.selector) {
+        close();
+        return;
+      }
+      if (nextSel.length > 512) {
+        fail("Enter a valid CSS selector (1–512 characters).");
+        return;
+      }
+      if (!matcher.isValidOverrideSelector(nextSel)) {
+        fail('Invalid CSS selector syntax. Join shadow-DOM parts with " >>> ".');
+        return;
+      }
+      saving = true;
+      // The storage change rebuilds the list; focus then lands on the Edit button under the new selector.
+      input.dataset.focusKey = focusKey("ov", origin, nextSel, "edit");
+      const result = await mutateOverride("update", origin, item.selector, { selector: nextSel });
+      saving = false;
+      if (result.ok) {
+        closed = true;
+        return;
+      }
+      fail(result.error);
+    };
+    input.addEventListener("blur", commit);
+    input.addEventListener("input", () => {
+      input.removeAttribute("aria-invalid");
+      showError(errorEl, "");
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        commit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      }
+    });
+  }
+
   async function renderOverrides() {
     const seq = ++overridesRenderSeq;
     const { overrides = {} } = await chrome.storage.local.get("overrides");
     if (seq !== overridesRenderSeq) return;
 
+    const focus = captureFocus(overridesSectionEl);
+    buildOverrideList(overrides);
+    restoreFocus(overridesSectionEl, focus, overridesHeadingEl);
+  }
+
+  function buildOverrideList(overrides) {
     overrideListEl.replaceChildren();
 
     if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) {
@@ -757,6 +917,7 @@
       logBtn.className = "btn-ghost";
       logBtn.textContent = "Copy diagnostic log";
       logBtn.title = "Build a log from an open tab on this site and copy it, for an issue or an AI chat";
+      logBtn.dataset.focusKey = focusKey("ov", origin, "log");
       logBtn.addEventListener("click", () => copyDiagnosticLog(origin, logBtn));
       h3.appendChild(logBtn);
       overrideListEl.appendChild(h3);
@@ -766,51 +927,34 @@
 
         const div = document.createElement("div");
         div.className = "override";
+        div.dataset.row = "";
 
+        // Clicking the selector text stays as a mouse shortcut; the Edit button is the keyboard path.
         const selectorSpan = document.createElement("span");
         selectorSpan.className = "override-selector";
         selectorSpan.textContent = item.selector;
         selectorSpan.title = "Click to edit selector";
-        selectorSpan.style.cursor = "pointer";
-        selectorSpan.addEventListener("click", () => {
-          const input = document.createElement("input");
-          input.type = "text";
-          input.value = item.selector;
-          input.setAttribute("aria-label", `Edit selector ${item.selector}`);
-          selectorSpan.replaceWith(input);
-          input.focus();
-          input.select();
-
-          let done = false;
-          const finish = async (saveChange) => {
-            if (done) return;
-            done = true;
-            const nextSel = input.value.trim();
-            if (saveChange && nextSel && nextSel.length <= 512 && nextSel !== item.selector) {
-              if (matcher.isValidOverrideSelector(nextSel)) {
-                const result = await mutateOverride("update", origin, item.selector, { selector: nextSel });
-                if (result.ok) return;
-                showError(ovErrorEl, result.error);
-              } else {
-                showError(ovErrorEl, "Invalid CSS selector syntax.");
-              }
-            }
-            renderOverrides();
-          };
-          input.addEventListener("blur", () => finish(true), { once: true });
-          input.addEventListener("keydown", (e) => {
-            if (e.key === "Enter") { e.preventDefault(); finish(true); }
-            if (e.key === "Escape") { e.preventDefault(); finish(false); }
-          });
-        });
+        selectorSpan.addEventListener("click", () => startSelectorEdit(div, selectorSpan, origin, item));
         div.appendChild(selectorSpan);
 
         const actions = document.createElement("div");
         actions.className = "actions";
 
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "btn-ghost";
+        editBtn.textContent = "Edit";
+        editBtn.setAttribute("aria-label", `Edit selector ${item.selector}`);
+        editBtn.dataset.focusKey = focusKey("ov", origin, item.selector, "edit");
+        editBtn.dataset.focusKind = "edit";
+        editBtn.addEventListener("click", () => startSelectorEdit(div, selectorSpan, origin, item));
+        actions.appendChild(editBtn);
+
         const actionSelect = document.createElement("select");
         actionSelect.className = "override-action";
         actionSelect.setAttribute("aria-label", `Action for override ${item.selector}`);
+        actionSelect.dataset.focusKey = focusKey("ov", origin, item.selector, "action");
+        actionSelect.dataset.focusKind = "action";
         for (const [val, label] of [
           ["invert", "Invert"],
           ["keep", "Keep original"],
@@ -839,6 +983,8 @@
         toggleBtn.setAttribute("role", "switch");
         toggleBtn.setAttribute("aria-checked", item.enabled ? "true" : "false");
         toggleBtn.setAttribute("aria-label", `Toggle override ${item.selector}`);
+        toggleBtn.dataset.focusKey = focusKey("ov", origin, item.selector, "toggle");
+        toggleBtn.dataset.focusKind = "toggle";
         toggleBtn.addEventListener("click", async () => {
           const result = await mutateOverride("update", origin, item.selector, { enabled: !item.enabled });
           if (!result.ok) showError(ovErrorEl, result.error);
@@ -850,6 +996,8 @@
         rmBtn.className = "btn-danger";
         rmBtn.textContent = "Remove";
         rmBtn.setAttribute("aria-label", `Remove override ${item.selector}`);
+        rmBtn.dataset.focusKey = focusKey("ov", origin, item.selector, "remove");
+        rmBtn.dataset.focusKind = "remove";
         rmBtn.addEventListener("click", async () => {
           const result = await mutateOverride("remove", origin, item.selector);
           if (!result.ok) showError(ovErrorEl, result.error);

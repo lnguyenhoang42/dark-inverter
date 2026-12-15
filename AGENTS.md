@@ -18,6 +18,8 @@ Guidance for AI coding agents (Codex, Claude Code, Cursor, Copilot, etc.) workin
 - **One switch geometry.** A toggle must look the same in popup and Options: same track radius, knob shape, and travel. Do not let the two pages drift into different switch designs.
 - **Long selectors/patterns** wrap with `overflow-wrap: anywhere`, never `word-break: break-all`, which splits words mid-token and reads as missing text.
 - **States:** default, hover, `:focus-visible`, active, disabled for every control. Wrap any new transition in a `prefers-reduced-motion` guard.
+- **Forced colors (Windows High Contrast):** a state shown only by a background fill disappears there. Add any new switch, selected state or fill-only button to the `@media (forced-colors: active)` block in both pages.
+- **Keyboard focus survives re-renders:** Options rebuilds its lists on every storage change. Give each rebuilt control a `data-focus-key` (and `data-focus-kind` inside a `[data-row]`) so `captureFocus` / `restoreFocus` in `options.js` can put focus back.
 - **Verify rendered, not read:** popup at 210px; Options at 320px, 768px, and a wide window; light and dark; tab through the page. Report what you saw.
 
 ## Visual ground truth: native dark vs. Dark Inverter
