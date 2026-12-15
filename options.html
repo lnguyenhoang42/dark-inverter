@@ -59,6 +59,10 @@
   }
   h1 { font-size: 20px; margin: 0 0 20px; }
   h2 { font-size: 15px; margin: 24px 0 12px; }
+  /* A list rebuild can leave focus on a section heading (options.js restoreFocus). Ring the text in the
+     page's focus style instead of the browser's default box across the whole column. */
+  h2[tabindex="-1"] { width: fit-content; }
+  h2[tabindex="-1"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
   h3 { font-size: 13px; margin: 14px 0 6px; color: var(--muted); font-weight: 600; }
   h3.override-origin { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   h3.override-origin span { overflow-wrap: anywhere; }
