@@ -19,6 +19,13 @@ const CONTENT_JS_FILES = [
   "content.js",
 ];
 
+const UPDATE_REPO = "lnguyenhoang42/dark-inverter";
+const UPDATE_API_URL = `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`;
+const UPDATE_PAGE_URL = `https://github.com/${UPDATE_REPO}/releases`;
+const UPDATE_ALARM = "dark-inverter-update-check";
+const UPDATE_CACHE_MS = 6 * 60 * 60 * 1000;
+const UPDATE_BADGE_COLOR = "#b26a00";
+
 const MAX_CSS_CACHE_ENTRIES = 40;
 const MAX_CSS_BYTES = 1_500_000;
 const CSS_FETCH_TIMEOUT_MS = 5000;
@@ -34,6 +41,251 @@ const IMAGE_TYPES = new Set([
   "image/x-icon", "image/vnd.microsoft.icon", "image/svg+xml",
 ]);
 let registrationQueue = Promise.resolve();
+
+// Single-writer queues for the shared rings/state, so concurrent tabs cannot clobber each other's
+// read-modify-write updates.
+let healthWriteQueue = Promise.resolve();
+let overrideStatusQueue = Promise.resolve();
+
+function logHealth(record) {
+  const now = Date.now();
+  const task = healthWriteQueue.then(async () => {
+    const { healthLog = [] } = await chrome.storage.local.get("healthLog");
+    const next = matcher.appendHealthRecord(healthLog, { at: now, ...record }, now);
+    await chrome.storage.local.set({ healthLog: next });
+  });
+  healthWriteQueue = task.then(() => undefined, () => undefined);
+  return task.catch(() => {});
+}
+
+/** Logs a background error to healthLog and keeps the console line for developers. */
+function warnHealth(prefix, err, record) {
+  const detail = (err && (err.message || String(err))) || "";
+  const message = record && record.message ? record.message : `${prefix}${detail ? `: ${detail}` : ""}`;
+  logHealth({ ...(record || {}), level: (record && record.level) || "error", message });
+  console.warn(`[Dark Inverter] ${prefix}`, ...(detail ? [err] : []));
+}
+
+function urlParts(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    return { origin: u.origin, path: u.pathname };
+  } catch {
+    return { origin: typeof urlStr === "string" ? urlStr.slice(0, 200) : "", path: "" };
+  }
+}
+
+function recordOverrideStatus(raw) {
+  const task = overrideStatusQueue.then(async () => {
+    const senderKey = raw && typeof raw.key === "string" ? raw.key : "";
+    if (!senderKey || !matcher.isValidOverrideKey(senderKey)) return { ok: false, error: "Invalid override key." };
+    const matched = Array.isArray(raw.matched) ? raw.matched : [];
+    const missing = Array.isArray(raw.missing) ? raw.missing : [];
+    const stored = await chrome.storage.local.get(["overrideStatus", "overrides"]);
+    const status = matcher.normalizeOverrideStatus(stored.overrideStatus);
+    const prev = status[senderKey];
+    const same =
+      prev &&
+      prev.matched.length === matched.length &&
+      prev.missing.length === missing.length &&
+      prev.matched.every((s, i) => s === matched[i]) &&
+      prev.missing.every((s, i) => s === missing[i]);
+    const now = Date.now();
+    // Collapse no-op snapshots (applyOverrides runs on every DOM mutation) to one write every 10 minutes.
+    if (same && now - prev.at < 10 * 60 * 1000) return { ok: true };
+    status[senderKey] = { at: now, checked: matched.length + missing.length, matched, missing };
+    await chrome.storage.local.set({ overrideStatus: status });
+    const newMissing = missing.filter((sel) => !prev || !prev.missing.includes(sel));
+    const parts = urlParts(typeof raw.href === "string" ? raw.href : senderKey);
+    for (const selector of newMissing) {
+      const label = parts.origin.replace(/^https?:\/\//, "") || senderKey;
+      logHealth({
+        level: "warn",
+        area: "override",
+        origin: parts.origin || senderKey,
+        path: parts.path,
+        selector,
+        code: "override-not-found",
+        message: `Nothing on ${label} matches this selector any more.`,
+        hint: "The site probably renamed or removed it. Re-pick the element, or remove the override.",
+      });
+    }
+    return { ok: true };
+  });
+  overrideStatusQueue = task.then(() => undefined, () => undefined);
+  return task;
+}
+
+function pruneOverrideStatus(operation, key, selector, itemOrPatch) {
+  const task = overrideStatusQueue.then(() => pruneOverrideStatusNow(operation, key, selector, itemOrPatch));
+  overrideStatusQueue = task.then(() => undefined, () => undefined);
+  return task;
+}
+
+async function pruneOverrideStatusNow(operation, key, selector, itemOrPatch) {
+  try {
+    const { overrideStatus = {} } = await chrome.storage.local.get("overrideStatus");
+    const status = matcher.normalizeOverrideStatus(overrideStatus);
+    let changed = false;
+    const drop = (list) => list.filter((s) => s !== selector);
+    for (const entry of Object.values(status)) {
+      if (operation === "remove") {
+        const m = drop(entry.matched);
+        const x = drop(entry.missing);
+        if (m.length !== entry.matched.length || x.length !== entry.missing.length) {
+          entry.matched = m;
+          entry.missing = x;
+          changed = true;
+        }
+      } else if (operation === "update" && itemOrPatch && typeof itemOrPatch.selector === "string" && itemOrPatch.selector !== selector) {
+        const swap = (list) => list.map((s) => (s === selector ? itemOrPatch.selector : s));
+        entry.matched = swap(entry.matched);
+        entry.missing = swap(entry.missing);
+        changed = true;
+      }
+    }
+    if (operation === "clear" && status[key]) {
+      delete status[key];
+      changed = true;
+    }
+    if (changed) await chrome.storage.local.set({ overrideStatus: status });
+  } catch {
+    // Best effort.
+  }
+}
+
+function compareVersions(a, b) {
+  const parse = (v) =>
+    String(v || "")
+      .replace(/^v/i, "")
+      .split(/[.+-]/)
+      .slice(0, 3)
+      .map((n) => parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+let updateCheckInFlight = null;
+
+async function checkForUpdates(force) {
+  const stored = await chrome.storage.local.get(["updateCache", "updateLog"]);
+  const cached = stored.updateCache;
+  const now = Date.now();
+  if (!force && cached && typeof cached.checkedAt === "number" && now - cached.checkedAt < UPDATE_CACHE_MS) {
+    return { ok: true, cached: true, ...cached };
+  }
+  if (updateCheckInFlight) return updateCheckInFlight;
+  updateCheckInFlight = (async () => {
+    const current = chrome.runtime.getManifest().version;
+    let result;
+    let logText;
+    try {
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+      let res;
+      try {
+        res = await fetch(UPDATE_API_URL, {
+          headers: { Accept: "application/vnd.github+json" },
+          cache: "no-store",
+          credentials: "omit",
+        });
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      if (!res.ok) {
+        throw new Error(res.status === 403 || res.status === 429 ? "GitHub rate limit reached" : `GitHub returned ${res.status}`);
+      }
+      const data = await res.json();
+      const tag = typeof data.tag_name === "string" ? data.tag_name.trim() : "";
+      const version = tag.replace(/^v/i, "");
+      if (!version) throw new Error("The release had no version tag.");
+      const newer = compareVersions(version, current) > 0;
+      const release = {
+        version,
+        tag: tag || `v${version}`,
+        url: typeof data.html_url === "string" && /^https:\/\//.test(data.html_url) ? data.html_url : UPDATE_PAGE_URL,
+        notes: typeof data.body === "string" ? data.body.slice(0, 20000) : "",
+        publishedAt: typeof data.published_at === "string" ? data.published_at : "",
+        name: typeof data.name === "string" ? data.name.slice(0, 200) : "",
+      };
+      result = { checkedAt: now, ok: true, current, newer, latest: release, error: "" };
+      logText = newer
+        ? `Checked — ${release.tag} found, newer than v${current}`
+        : `Checked — already on the newest version (v${current})`;
+    } catch (err) {
+      const detail = (err && err.message) || "could not reach GitHub";
+      const latest = cached && cached.latest ? cached.latest : null;
+      result = {
+        checkedAt: now,
+        ok: false,
+        current,
+        newer: Boolean(latest && compareVersions(latest.version, current) > 0),
+        latest,
+        error: detail,
+      };
+      logText = `Checked — could not reach GitHub, will retry${detail && detail !== "Failed to fetch" ? ` (${detail})` : ""}`;
+    }
+    const updateLog = matcher.appendUpdateLog(stored.updateLog, { at: now, text: logText }, now);
+    const availableVersion = result.ok && result.newer && result.latest ? result.latest.version : "";
+    await chrome.storage.local.set({
+      updateCache: result,
+      updateLog,
+      updateAvailableVersion: availableVersion,
+    });
+    updateBadgeVersionCache = null;
+    await refreshAllBadges();
+    return { ok: true, cached: false, ...result };
+  })();
+  try {
+    return await updateCheckInFlight;
+  } finally {
+    updateCheckInFlight = null;
+  }
+}
+
+let updateBadgeVersionCache = null;
+async function getUpdateBadgeVersion() {
+  if (updateBadgeVersionCache !== null) return updateBadgeVersionCache;
+  try {
+    const stored = await chrome.storage.local.get("updateAvailableVersion");
+    updateBadgeVersionCache = typeof stored.updateAvailableVersion === "string" ? stored.updateAvailableVersion : "";
+  } catch {
+    updateBadgeVersionCache = "";
+  }
+  return updateBadgeVersionCache;
+}
+
+async function refreshAllBadges() {
+  try {
+    const { darkSites = [] } = await chrome.storage.local.get("darkSites");
+    const tabs = await chrome.tabs.query({});
+    await Promise.allSettled(tabs.map((tab) => updateBadgeForTab(tab, darkSites)));
+  } catch {
+    // Tabs unavailable
+  }
+}
+
+async function scheduleUpdateAlarm() {
+  try {
+    const { updatePrefs } = await chrome.storage.local.get("updatePrefs");
+    const auto = Boolean(updatePrefs && updatePrefs.auto);
+    const hours = updatePrefs && Number(updatePrefs.intervalHours) === 168 ? 168 : 24;
+    await chrome.alarms.clear(UPDATE_ALARM);
+    if (auto) await chrome.alarms.create(UPDATE_ALARM, { delayInMinutes: 1, periodInMinutes: hours * 60 });
+  } catch (err) {
+    warnHealth("Could not schedule update check:", err, {
+      level: "warn",
+      area: "updates",
+      code: "alarm-schedule-failed",
+      message: "Could not schedule automatic update checks.",
+      hint: "Use Check now in Options → Updates, or restart the browser.",
+    });
+  }
+}
 // Signature of the registration plan currently installed. Only patterns, excludes and mode decide
 // which script set a site lands in; per-site contrast/detect/tag edits rewrite `darkSites` too and must
 // not unregister/re-register every content script (that would also drop them from open tabs).
@@ -77,6 +329,14 @@ async function registerScriptResilient(scriptSpec) {
         ]);
         validMatches.push(pattern);
       } catch {
+        logHealth({
+          level: "warn",
+          area: "registration",
+          origin: pattern,
+          code: "pattern-unregistrable",
+          message: "This site pattern cannot be registered with the browser.",
+          hint: "Chrome rejected the address. Check the pattern syntax, or remove the site and add it again.",
+        });
         console.warn("[Dark Inverter] Skipping un-registrable match pattern:", pattern);
       } finally {
         try {
@@ -92,6 +352,13 @@ async function registerScriptResilient(scriptSpec) {
       ]);
       return true;
     } else {
+      logHealth({
+        level: "error",
+        area: "registration",
+        code: "register-failed",
+        message: "Dark Inverter could not register its content script for these sites.",
+        hint: "Reload the extension from the extensions page. If it persists, export your settings and reinstall.",
+      });
       console.warn("[Dark Inverter] Failed to register content script:", batchErr);
       return false;
     }
@@ -163,6 +430,13 @@ async function syncContentScriptsNow() {
     }
     if (registrationComplete) installedPlanKey = planKey;
   } catch (err) {
+    logHealth({
+      level: "error",
+      area: "registration",
+      code: "registration-sync-failed",
+      message: "Saved sites could not be registered with the browser.",
+      hint: "Reload the extension from the extensions page, then reload your open tabs.",
+    });
     console.warn("[Dark Inverter] Failed to sync dynamic content scripts:", err);
   }
 }
@@ -448,9 +722,13 @@ async function updateBadgeForTab(tab, cachedSites) {
         ? cachedSites
         : (await chrome.storage.local.get("darkSites")).darkSites || [];
     const active = matcher.isUrlMatched(sites, tab.url);
-    await chrome.action.setBadgeText({ tabId: tab.id, text: active ? "ON" : "" });
+    const updateOn = Boolean(await getUpdateBadgeVersion());
+    const text = active ? (updateOn ? "ON•" : "ON") : updateOn ? "•" : "";
+    await chrome.action.setBadgeText({ tabId: tab.id, text });
     if (active) {
       await chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: BADGE_COLOR });
+    } else if (updateOn) {
+      await chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: UPDATE_BADGE_COLOR });
     }
   } catch {
     // Tab closed
@@ -530,6 +808,13 @@ function scheduleSettingsSync(changes) {
     lastSettingsSyncAt = Date.now();
     settingsSyncRunning = true;
     syncTabsForSettingsChange(pending).catch((err) => {
+      logHealth({
+        level: "warn",
+        area: "apply",
+        code: "tab-sync-failed",
+        message: "Some open tabs could not be updated after a settings change.",
+        hint: "Reload the affected tab to pick up the new settings.",
+      });
       console.warn("[Dark Inverter] Failed to sync settings to tabs:", err);
     }).finally(() => {
       settingsSyncRunning = false;
@@ -583,6 +868,9 @@ function mutateStoredOverrides(operation, key, selector, itemOrPatch) {
       operation === "merge" ? result.added > 0 :
       true;
     if (changed) await chrome.storage.local.set({ overrides: result.overrides });
+    if (changed && operation === "remove") await pruneOverrideStatus("remove", key, selector);
+    else if (changed && operation === "update") await pruneOverrideStatus("update", key, selector, itemOrPatch);
+    else if (changed && operation === "clear") await pruneOverrideStatus("clear", key, selector);
     const { overrides: _overrides, ...response } = result;
     return response;
   });
@@ -591,29 +879,67 @@ function mutateStoredOverrides(operation, key, selector, itemOrPatch) {
 }
 
 // v2.2: boolean `autoContrast` became `contrastLevel` ("off" | "AA" | "AAA", default "AAA")
+// v2.3: storage schema v3 — darkSites holds engine rules only; tags/folderId/changedAt live in siteMeta.
 async function migrateSettings() {
   try {
-    const stored = await chrome.storage.local.get(["contrastLevel", "autoContrast"]);
+    const stored = await chrome.storage.local.get(null);
+    const rebuilt = matcher.rebuildStorage(stored);
+    if (rebuilt) await chrome.storage.local.set(rebuilt);
     if (stored.contrastLevel === undefined) {
       await chrome.storage.local.set({ contrastLevel: matcher.resolveContrastLevel(stored) });
     }
     if (stored.autoContrast !== undefined) {
       await chrome.storage.local.remove("autoContrast");
     }
+    const manifest = chrome.runtime.getManifest();
+    const { lastRunVersion, updateLog = [] } = await chrome.storage.local.get(["lastRunVersion", "updateLog"]);
+    if (lastRunVersion !== manifest.version) {
+      const nextLog = matcher.appendUpdateLog(
+        updateLog,
+        { at: Date.now(), text: `Installed v${manifest.version}` },
+        Date.now()
+      );
+      await chrome.storage.local.set({ lastRunVersion: manifest.version, updateLog: nextLog });
+    }
   } catch (err) {
+    logHealth({
+      level: "error",
+      area: "storage",
+      code: "migration-failed",
+      message: "Saved settings could not be upgraded to the new storage format.",
+      hint: "Export your settings from Settings, reload the extension, then import the file again.",
+    });
     console.warn("[Dark Inverter] Settings migration failed:", err);
+  }
+}
+
+async function initUpdateState() {
+  try {
+    const stored = await chrome.storage.local.get("updateAvailableVersion");
+    updateBadgeVersionCache = typeof stored.updateAvailableVersion === "string" ? stored.updateAvailableVersion : "";
+    await scheduleUpdateAlarm();
+  } catch {
+    // Ignore: alarms unavailable.
   }
 }
 
 chrome.runtime.onInstalled.addListener(async () => {
   await migrateSettings();
+  await initUpdateState();
   await queueSyncContentScripts();
   await syncAllTabs();
 });
 
 chrome.runtime.onStartup.addListener(async () => {
+  await migrateSettings();
+  await initUpdateState();
   await queueSyncContentScripts();
   await syncAllTabs();
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (!alarm || alarm.name !== UPDATE_ALARM) return;
+  checkForUpdates(false).catch(() => {});
 });
 
 chrome.tabs.onUpdated.addListener(async (_tabId, changeInfo, tab) => {
@@ -642,6 +968,15 @@ chrome.tabs.onRemoved.addListener((tabId) => syncedTabUrls.delete(tabId));
 
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== "local") return;
+  if (changes.updatePrefs) {
+    scheduleUpdateAlarm();
+  }
+  if (changes.updateAvailableVersion) {
+    updateBadgeVersionCache = typeof changes.updateAvailableVersion.newValue === "string"
+      ? changes.updateAvailableVersion.newValue
+      : "";
+    refreshAllBadges();
+  }
   if (
     !changes.darkSites &&
     !changes.overrides &&
@@ -650,7 +985,19 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
     !changes.agentBridgeEnabled
   ) return;
   if (changes.darkSites) {
-    await queueSyncContentScripts();
+    const prev = changes.darkSites.oldValue;
+    const next = changes.darkSites.newValue;
+    const rulesKey = (list) => JSON.stringify(matcher.normalizeSites(list).map((s) => [
+      s.pattern, s.mode, s.detect, s.contrast, s.excludes,
+    ]));
+    // Folder/tag edits live in siteMeta now, but guard here too: a write that leaves the rules
+    // identical must not re-register content scripts or broadcast a sync to every tab.
+    if (rulesKey(prev) === rulesKey(next)) {
+      delete changes.darkSites;
+      if (Object.keys(changes).length === 0) return;
+    } else {
+      await queueSyncContentScripts();
+    }
   }
   scheduleSettingsSync(changes);
 });
@@ -678,6 +1025,54 @@ function getValidatedTopFrameUrl(sender) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === "health-log") {
+    if (sender.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, error: "Invalid extension sender." });
+      return false;
+    }
+    const record = msg.record && typeof msg.record === "object" ? msg.record : {};
+    const tabUrl = sender.tab?.url && matcher.isHttpUrl(sender.tab.url) ? sender.tab.url : "";
+    const fallback = tabUrl ? urlParts(tabUrl) : null;
+    logHealth({
+      ...record,
+      at: typeof record.at === "number" ? record.at : Date.now(),
+      origin: record.origin || (fallback ? fallback.origin : ""),
+      path: record.path || (fallback ? fallback.path : ""),
+    });
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg?.type === "override-status") {
+    if (sender.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, error: "Invalid extension sender." });
+      return false;
+    }
+    const tabUrl = sender.tab?.url && matcher.isHttpUrl(sender.tab.url) ? sender.tab.url : "";
+    recordOverrideStatus({
+      key: msg.key,
+      matched: msg.matched,
+      missing: msg.missing,
+      href: tabUrl,
+    }).then(
+      (result) => sendResponse(result),
+      (err) => sendResponse({ ok: false, error: err?.message || "Failed to record override status." })
+    );
+    return true;
+  }
+
+  if (msg?.type === "update-check") {
+    if (sender.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, error: "Invalid extension sender." });
+      return false;
+    }
+    checkForUpdates(msg.force !== false).then(
+      (result) => sendResponse(result),
+      (err) => sendResponse({ ok: false, error: err?.message || "Update check failed." })
+    );
+    return true;
+  }
+
   if (msg?.type === "override-mutate") {
     if (sender.id !== chrome.runtime.id) {
       sendResponse({ ok: false, error: "Invalid extension sender." });

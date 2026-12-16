@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dark Inverter Settings</title>
+<title>Dark Inverter Options</title>
 <style>
   /* Shared design tokens. Keep these roles in the same order and with the same
      values as popup.html; the two pages are one interface. */
@@ -13,20 +13,27 @@
     --fg: #1f1f1f;
     --muted: #5c5c5c;
     --surface: #f2f2f2;
-    --input-bg: #fff;
-    --border: #8a8a8a;
-    --border-subtle: #d4d4d4;
     --accent: #2f6fab;
     --accent-fill: #2f6fab;
-    --accent-fill-hover: #275d93;
-    --accent-soft: rgba(47, 111, 171, 0.14);
-    --danger: #b3261e;
-    --danger-soft: rgba(179, 38, 30, 0.1);
     --track-off: #8a8a8a;
     --track-on: var(--accent-fill);
     --knob: #fff;
     --on-accent: #fff;
     --hover: rgba(0, 0, 0, 0.06);
+    /* Roles Options' surfaces need (also used by popup for update/problem lines). */
+    --input-bg: #fff;
+    --border: #8a8a8a;
+    --border-subtle: #d4d4d4;
+    --accent-fill-hover: #275d93;
+    --accent-soft: rgba(47, 111, 171, 0.14);
+    --danger: #b3261e;
+    --danger-soft: rgba(179, 38, 30, 0.1);
+    --warn: #7a4f00;
+    --warn-soft: rgba(122, 79, 0, 0.12);
+    --ok: #1f6b3a;
+    --ok-soft: rgba(31, 107, 58, 0.12);
+    --rail-bg: #fafafa;
+    --rail-active: rgba(47, 111, 171, 0.12);
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -34,16 +41,23 @@
       --fg: #e8e8e8;
       --muted: #a8a8a8;
       --surface: #2a2a2a;
+      --accent: #6aa9e0;
+      --track-off: #7a7a7a;
+      --hover: rgba(255, 255, 255, 0.1);
       --input-bg: #181818;
       --border: #757575;
       --border-subtle: #444;
-      --accent: #6aa9e0;
       --accent-soft: rgba(106, 169, 224, 0.18);
       /* #f06556 was 3.8:1 on .exclude-chip's tint; this is 4.9:1 there and 6.3:1 on --surface. */
       --danger: #ff8a7d;
       --danger-soft: rgba(255, 138, 125, 0.14);
-      --track-off: #7a7a7a;
-      --hover: rgba(255, 255, 255, 0.1);
+      /* --warn 6.8:1 and --ok 6.4:1 on --surface. */
+      --warn: #e0a94f;
+      --warn-soft: rgba(224, 169, 79, 0.14);
+      --ok: #6fbf8b;
+      --ok-soft: rgba(111, 191, 139, 0.14);
+      --rail-bg: #242424;
+      --rail-active: rgba(106, 169, 224, 0.18);
     }
   }
   * { box-sizing: border-box; }
@@ -57,77 +71,24 @@
     font-size: 14px;
     line-height: 1.45;
   }
-  h1 { font-size: 20px; margin: 0 0 20px; }
-  h2 { font-size: 15px; margin: 24px 0 12px; }
-  /* A list rebuild can leave focus on a section heading (options.js restoreFocus). Ring the text in the
-     page's focus style instead of the browser's default box across the whole column. */
+  [hidden] { display: none !important; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
   h2[tabindex="-1"] { width: fit-content; }
   h2[tabindex="-1"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
   h3 { font-size: 13px; margin: 14px 0 6px; color: var(--muted); font-weight: 600; }
-  h3.override-origin { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  h3.override-origin span { overflow-wrap: anywhere; }
-
-  .columns {
-    display: flex;
-    gap: 24px;
-    align-items: flex-start;
+  button { font-family: inherit; }
+  a { color: var(--accent); }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11.5px;
+    background: var(--input-bg);
+    padding: 1px 4px;
+    border-radius: 3px;
+    border: 1px solid var(--border-subtle);
+    overflow-wrap: anywhere;
   }
-  .columns > * {
-    flex: 1;
-    min-width: 0;
-  }
-  @media (max-width: 720px) {
-    .columns { flex-direction: column; }
-  }
-
-  .pref-card {
-    display: flex;
-    /* Controls line up with the card title; the description flows underneath instead of being
-       vertically centered next to a tall control. */
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    background: var(--surface);
-    padding: 12px;
-    border-radius: 6px;
-    margin-bottom: 16px;
-  }
-  /* Preference cards sit side by side when there is room, and stack on narrow windows */
-  .prefs {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
-    gap: 16px;
-    margin-bottom: 16px;
-  }
-  .prefs > .pref-card { margin-bottom: 0; }
-  .pref-title { font-weight: 500; font-size: 13.5px; }
-  .pref-desc { font-size: 12px; color: var(--muted); margin-top: 2px; }
-  .pref-card > select { flex: 0 0 auto; width: auto; }
-  .backup-actions { display: flex; gap: 8px; flex: 0 0 auto; }
-  .backup-status { margin: 6px 0 0; font-size: 12px; }
-  .backup-status.error { color: var(--danger); }
-  @media (max-width: 520px) {
-    .pref-card { flex-direction: column; align-items: stretch; }
-    .pref-card > select, .pref-card > .toggle { align-self: flex-start; }
-  }
-
-  .add-form {
-    background: var(--surface);
-    padding: 12px;
-    border-radius: 6px;
-    margin-bottom: 12px;
-  }
-  .form-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .form-row + .form-row { margin-top: 8px; }
-  .input-pattern { flex: 2 1 220px; }
-  .input-tags { flex: 1 1 130px; }
-  .input-mode { flex: 0 0 105px; }
-  .input-excludes { flex: 1 1 100%; }
-  input[type="text"], select {
+  input[type="text"], input[type="search"], select {
     width: 100%;
     padding: 7px 10px;
     border: 1px solid var(--border);
@@ -137,187 +98,72 @@
     font-size: 13px;
     font-family: inherit;
   }
-  input[type="text"]:focus-visible, select:focus-visible {
+  input[type="text"]:focus-visible, input[type="search"]:focus-visible, select:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
   }
-  .hint {
-    margin: 8px 0 0;
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .hint code {
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    font-size: 11.5px;
-    background: var(--input-bg);
-    padding: 1px 4px;
-    border-radius: 3px;
-    border: 1px solid var(--border-subtle);
-  }
-  .hint-excludes {
-    margin: 6px 0 0;
-    font-size: 11.5px;
-    color: var(--muted);
-    line-height: 1.6;
-  }
-  .hint-excludes code {
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    font-size: 11px;
-    background: var(--input-bg);
-    padding: 1px 4px;
-    border-radius: 3px;
-    border: 1px solid var(--border-subtle);
-  }
-  .error-msg {
-    margin: 8px 0 0;
-    font-size: 12px;
-    color: var(--danger);
-  }
-
-  .tag-filter {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 12px;
-  }
-  .filter-chip {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    color: var(--fg);
-    border-radius: 999px;
-    padding: 3px 10px;
-    font-size: 12px;
-    cursor: pointer;
-  }
-  .filter-chip[aria-pressed="true"] {
-    background: var(--accent-fill);
-    border-color: var(--accent-fill);
-    color: var(--on-accent);
-  }
-
-  .site, .override {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    background: var(--surface);
-    padding: 10px 12px;
-    border-radius: 6px;
-    margin-bottom: 8px;
-    gap: 10px;
-  }
-  .site-main {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-  .site-pattern, .override-selector {
-    overflow-wrap: anywhere;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    font-size: 13px;
-  }
-  /* The selector keeps at least 12rem; below that the actions wrap onto their own line, right-aligned. */
-  .override { flex-wrap: wrap; }
-  .override > .actions { margin-left: auto; }
-  .override-selector { flex: 1 1 12rem; cursor: pointer; }
-  .override-edit {
-    flex: 1 1 12rem;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-  .override-edit .error-msg { margin: 0; }
-  .override-action {
-    width: auto;
-    padding: 3px 6px;
-    font-size: 12px;
-  }
-  .tag-list {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-  }
-  .detect-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-top: 8px;
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .clarity-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin-top: 8px;
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .clarity-row select { width: auto; flex: 0 0 auto; padding: 4px 8px; font-size: 12px; }
-  .clarity-row input[type="range"] { width: 130px; accent-color: var(--accent); cursor: pointer; }
-  .clarity-readout { font-weight: 600; color: var(--fg); min-width: 44px; }
-  .mode-badge {
-    display: inline-block;
-    font-size: 11px;
-    font-weight: 500;
-    padding: 1px 7px;
-    border-radius: 999px;
-    border: 1px solid var(--border-subtle);
-    color: var(--muted);
-    background: var(--input-bg);
-  }
-  .tag-chip {
-    display: inline-block;
-    font-size: 11px;
-    padding: 1px 7px;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    color: var(--fg);
-  }
-  .exclude-chip {
-    display: inline-block;
-    font-size: 11px;
-    padding: 1px 7px;
-    border-radius: 999px;
-    background: var(--danger-soft);
-    color: var(--danger);
-  }
-  /* Says in text what the chip color says, so exclusions don't read as tags. */
-  .exclude-label { font-size: 11px; color: var(--muted); }
-  .actions {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex-shrink: 0;
-  }
-
-  .site-edit-form {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .edit-controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .edit-buttons {
-    display: flex;
-    gap: 6px;
-  }
-
-  button { font-family: inherit; }
-  button:focus-visible {
+  input[type="text"]:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
+  button:focus-visible, a:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .hint { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
+  .error-msg { margin: 8px 0 0; font-size: 12px; color: var(--danger); }
+  .status-msg { margin: 0 0 10px; font-size: 12px; color: var(--ok); }
+  .status-msg.error { color: var(--danger); }
+  .empty { color: var(--muted); font-style: italic; margin: 8px 0; }
+
+  /* ── Chrome: masthead + view tabs ────────────────────────────────────────── */
+  .masthead {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 14px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .logo {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    background: var(--accent-fill);
+    color: var(--on-accent);
+    font-weight: 700;
+    font-size: 14px;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .masthead .ver { font-size: 12px; color: var(--muted); margin-left: -6px; }
+  .views { margin-left: auto; display: flex; flex-wrap: wrap; gap: 2px; }
+  .view-tab {
+    background: none;
+    border: none;
+    font-size: 13px;
+    color: var(--muted);
+    padding: 6px 11px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .view-tab:hover { background: var(--hover); color: var(--fg); }
+  .view-tab[aria-selected="true"] { background: var(--accent-soft); color: var(--fg); font-weight: 600; }
+  .pill-count {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    line-height: 17px;
+  }
+  .pill-count.accent { background: var(--accent-soft); color: var(--fg); }
+
+  /* ── Buttons ─────────────────────────────────────────────────────────────── */
   .btn-primary {
     background: var(--accent-fill);
     color: var(--on-accent);
@@ -329,7 +175,7 @@
     cursor: pointer;
     white-space: nowrap;
   }
-  .btn-primary:hover { background: var(--accent-fill-hover); }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
   .btn-secondary {
     background: transparent;
     color: var(--fg);
@@ -340,7 +186,7 @@
     cursor: pointer;
     white-space: nowrap;
   }
-  .btn-secondary:hover { background: var(--hover); }
+  .btn-secondary:hover:not(:disabled) { background: var(--hover); }
   .btn-ghost {
     background: none;
     border: none;
@@ -351,7 +197,7 @@
     border-radius: 4px;
     white-space: nowrap;
   }
-  .btn-ghost:hover { background: var(--accent-soft); }
+  .btn-ghost:hover:not(:disabled) { background: var(--accent-soft); }
   .btn-danger {
     background: none;
     border: none;
@@ -362,20 +208,9 @@
     border-radius: 4px;
     white-space: nowrap;
   }
-  .btn-danger:hover { background: var(--danger-soft); }
-
-  .empty { color: var(--muted); font-style: italic; margin: 8px 0; }
-  .clear-all {
-    margin-top: 8px;
-    background: none;
-    border: 1px solid var(--danger);
-    color: var(--danger);
-    padding: 6px 12px;
-    border-radius: 4px;
-    cursor: pointer;
-    font-size: 13px;
-  }
-  .clear-all:hover { background: var(--danger-soft); }
+  .btn-danger:hover:not(:disabled) { background: var(--danger-soft); }
+  .btn-ghost:active:not(:disabled), .btn-danger:active:not(:disabled),
+  .btn-secondary:active:not(:disabled) { background: var(--hover); }
 
   /* One switch design across popup and Options: 36x20 pill track, 16px round knob. */
   .toggle {
@@ -404,167 +239,699 @@
     transition: transform 0.2s;
   }
   .toggle.on::after { transform: translateX(16px); }
+
+  /* ── Library shell ───────────────────────────────────────────────────────── */
+  .shell { display: flex; gap: 26px; align-items: flex-start; margin-top: 18px; }
+  .rail {
+    width: 224px;
+    flex-shrink: 0;
+    background: var(--rail-bg);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    padding: 10px 8px 12px;
+  }
+  .rail-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    padding: 4px 8px 6px;
+    margin: 10px 0 2px;
+  }
+  .rail-add {
+    background: none;
+    border: 1px solid transparent;
+    color: var(--muted);
+    font-size: 16px;
+    line-height: 1;
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .rail-add:hover { background: var(--hover); color: var(--fg); }
+  .rail-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 8px;
+    border: none;
+    background: none;
+    border-radius: 5px;
+    font-size: 13px;
+    color: var(--fg);
+    cursor: pointer;
+    text-align: left;
+  }
+  .rail-item:hover { background: var(--hover); }
+  .rail-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rail-item .count {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    padding-left: 4px;
+  }
+  /* Active rail item uses body text (9.2:1+ on the tint) rather than accent. */
+  .rail-item[aria-current="true"] { background: var(--rail-active); font-weight: 600; color: var(--fg); }
+  .rail-item[aria-current="true"] .count { color: var(--fg); }
+  .rail-sep { height: 1px; background: var(--border-subtle); margin: 10px 8px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .dot.warn { background: var(--warn); }
+  .dot.ok { background: var(--ok); }
+  .dot.idle { background: var(--muted); }
+  .dot-lg { width: 9px; height: 9px; }
+  /* Never colour alone: a problem always carries a count and a word. */
+  .flag {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .rail-legend {
+    font-size: 10.5px;
+    color: var(--muted);
+    padding: 10px 8px 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    line-height: 1.7;
+  }
+  .rail-legend .gap { width: 6px; }
+  .rail-new-folder { padding: 6px 8px 2px; display: flex; flex-direction: column; gap: 6px; }
+  .rail-new-folder .form-actions { display: flex; gap: 6px; }
+  .mobile-rail { display: none; margin-top: 14px; }
+  .mobile-rail label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+  .main { flex: 1; min-width: 0; }
+  .view-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+  .view-head .sub { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+  .view-head .grow { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .search-input { width: 190px; }
+  .folder-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .folder-rename-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 1 1 240px; max-width: 420px; }
+  .folder-rename-form input { flex: 1 1 140px; min-width: 0; }
+  .when { font-size: 11.5px; color: var(--muted); white-space: nowrap; padding-top: 2px; }
+
+
+  /* ── Add form + filters ──────────────────────────────────────────────────── */
+  .add-form {
+    background: var(--surface);
+    padding: 12px;
+    border-radius: 6px;
+    margin-bottom: 14px;
+  }
+  .form-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .form-row + .form-row { margin-top: 8px; }
+  .input-pattern { flex: 2 1 220px; min-width: 0; }
+  .input-tags { flex: 1 1 130px; min-width: 0; }
+  .input-excludes { flex: 1 1 180px; min-width: 0; }
+  .input-mode { flex: 0 0 112px; }
+  .input-folder { flex: 0 0 150px; }
+  .input-action { flex: 0 0 140px; }
+  .add-form select, .add-form input { min-width: 0; }
+  .tag-filter { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; align-items: center; }
+  .tag-filter .lead { font-size: 11px; color: var(--muted); margin-right: 2px; }
+  .filter-chip {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--fg);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .filter-chip:hover { background: var(--hover); }
+  .filter-chip[aria-pressed="true"] {
+    background: var(--accent-fill);
+    border-color: var(--accent-fill);
+    color: var(--on-accent);
+  }
+
+  /* ── Site card + nested overrides ────────────────────────────────────────── */
+  .card {
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    margin-bottom: 10px;
+    background: var(--surface);
+    overflow: hidden;
+  }
+  .card[data-editing="true"] { padding: 12px; }
+  .site {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 10px 12px;
+  }
+  .site-main { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+  .site-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .site-pattern { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
+  .tag-list { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .mode-badge {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    color: var(--muted);
+    background: var(--input-bg);
+  }
+  .tag-chip {
+    display: inline-block;
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--fg);
+  }
+  .exclude-chip {
+    display: inline-block;
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    overflow-wrap: anywhere;
+  }
+  .exclude-label { font-size: 11px; color: var(--muted); }
+  .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; flex-shrink: 0; }
+  .site .toggle { margin-right: 4px; }
+  .disc {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    background: none;
+    border: none;
+    border-top: 1px solid var(--border-subtle);
+    padding: 7px 12px;
+    font-family: inherit;
+    font-size: 12px;
+    color: var(--muted);
+    cursor: pointer;
+    text-align: left;
+  }
+  .disc:hover { background: var(--hover); }
+  .disc[aria-expanded="true"] { color: var(--fg); }
+  .disc .chev { font-size: 9px; }
+  .disc .quick { margin-left: auto; font-size: 11px; }
+  .disc .quick.warn { color: var(--warn); font-weight: 600; }
+  .nested { padding: 2px 12px 10px; background: var(--bg); border-top: 1px solid var(--border-subtle); }
+  .nested-origin {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .nested-origin .origin-name { overflow-wrap: anywhere; }
+  .override {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    background: var(--bg);
+    margin-top: 8px;
+  }
+  .override-selector {
+    flex: 1 1 12rem;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .override-edit { flex: 1 1 12rem; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .override-edit .error-msg { margin: 0; }
+  .override-action { width: auto; padding: 3px 6px; font-size: 12px; }
+  .override .actions select { width: auto; padding: 3px 6px; font-size: 12px; }
+  .state {
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .state.ok { background: var(--ok-soft); color: var(--ok); }
+  .state.warn { background: var(--warn-soft); color: var(--warn); }
+  .state.mut { background: var(--surface); color: var(--muted); border: 1px solid var(--border-subtle); }
+  .explain { flex-basis: 100%; font-size: 11.5px; color: var(--muted); margin: 0 0 0 1px; overflow-wrap: anywhere; }
+  .explain.warn { color: var(--warn); }
+  .unmatched-block { margin-top: 16px; }
+  .unmatched-block h3 { margin-top: 0; }
+  .site-edit-form { width: 100%; display: flex; flex-direction: column; gap: 8px; }
+  .edit-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .edit-buttons { display: flex; gap: 6px; }
+  .detect-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .clarity-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .clarity-row select { width: auto; flex: 0 0 auto; padding: 4px 8px; font-size: 12px; }
+  .clarity-row input[type="range"] { width: 130px; accent-color: var(--accent); cursor: pointer; }
+  .clarity-readout { font-weight: 600; color: var(--fg); min-width: 44px; }
+  .clear-all {
+    margin-top: 8px;
+    background: none;
+    border: 1px solid var(--danger);
+    color: var(--danger);
+    padding: 6px 12px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .clear-all:hover { background: var(--danger-soft); }
+  .override-manual { margin-top: 18px; border-top: 1px solid var(--border-subtle); padding-top: 14px; }
+  .override-manual summary { cursor: pointer; font-weight: 600; font-size: 13px; margin-bottom: 8px; }
+  .override-manual summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+  .move-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; background: var(--bg); border-top: 1px solid var(--border-subtle); }
+  .move-form label { font-size: 12px; color: var(--muted); }
+  .move-form select { width: auto; padding: 4px 8px; font-size: 12px; }
+
+  /* ── Problems ────────────────────────────────────────────────────────────── */
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .seg button {
+    background: var(--bg);
+    border: none;
+    font-size: 12px;
+    color: var(--muted);
+    padding: 6px 12px;
+    cursor: pointer;
+    border-right: 1px solid var(--border-subtle);
+  }
+  .seg button:last-child { border-right: none; }
+  .seg button:hover { background: var(--hover); color: var(--fg); }
+  .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--fg); font-weight: 600; }
+  .problem {
+    display: flex;
+    gap: 11px;
+    align-items: flex-start;
+    background: var(--surface);
+    border-radius: 8px;
+    padding: 12px;
+    margin-bottom: 8px;
+    border-left: 3px solid var(--warn);
+  }
+  .problem.info { border-left-color: var(--muted); }
+  .problem .body { flex: 1; min-width: 0; }
+  .problem .sentence { font-size: 13.5px; margin: 0 0 3px; overflow-wrap: anywhere; }
+  .problem .where { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; overflow-wrap: anywhere; }
+  .problem .fix { display: flex; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
+  .problem .dot { margin-top: 6px; }
+  .logbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .logbar .grow { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; }
+
+  /* ── Settings ────────────────────────────────────────────────────────────── */
+  .settings-wrap { max-width: 760px; }
+  .panel { border: 1px solid var(--border-subtle); border-radius: 8px; padding: 14px; }
+  .panel + .panel { margin-top: 12px; }
+  .opt-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px 0;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .opt-row:first-of-type { border-top: none; padding-top: 4px; }
+  .opt-row .ttl { font-size: 13.5px; font-weight: 500; }
+  .opt-row .desc { font-size: 12px; color: var(--muted); margin-top: 2px; max-width: 46ch; }
+  .opt-row select { width: auto; font-size: 12px; padding: 4px 8px; }
+  .opt-row .control { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; }
+  .backup-actions { display: flex; gap: 8px; flex: 0 0 auto; }
+  .backup-status { margin: 6px 0 0; font-size: 12px; color: var(--ok); }
+  .backup-status.error { color: var(--danger); }
+  @media (max-width: 520px) {
+    .opt-row { flex-direction: column; }
+    .opt-row .control, .backup-actions { align-self: flex-start; }
+  }
+
+  /* ── Updates ─────────────────────────────────────────────────────────────── */
+  .upd-grid { display: flex; flex-wrap: wrap; gap: 22px; align-items: flex-start; margin-top: 18px; }
+  .upd-col { flex: 1 1 320px; min-width: 0; }
+  .upd-view-head { margin-top: 0; }
+  .avail { border: 1px solid var(--accent); border-radius: 8px; overflow: hidden; }
+  .avail-head { background: var(--accent-soft); padding: 11px 14px; display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+  .avail-head .t { font-weight: 600; font-size: 13.5px; }
+  .avail-head .d { font-size: 12px; color: var(--muted); margin-left: auto; }
+  .notes {
+    margin: 0;
+    padding: 12px 14px;
+    font-family: inherit;
+    font-size: 12.5px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--fg);
+    border-top: 1px solid var(--border-subtle);
+    max-height: 360px;
+    overflow-y: auto;
+  }
+  .avail-actions { padding: 0 14px 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .steps { margin: 0; padding: 12px 14px 14px 32px; font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--border-subtle); }
+  .steps li { margin-bottom: 3px; }
+  .steps li:last-child { margin-bottom: 0; }
+  .ulog { list-style: none; margin: 0; padding: 0; }
+  .ulog li {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    padding: 7px 0;
+    border-top: 1px solid var(--border-subtle);
+    font-size: 12.5px;
+  }
+  .ulog li:first-child { border-top: none; }
+  .ulog .t { color: var(--muted); font-size: 11.5px; white-space: nowrap; width: 96px; flex-shrink: 0; }
+  .ulog .what { flex: 1; overflow-wrap: anywhere; }
+  .sub-h { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
+  .note-soft { font-size: 11.5px; color: var(--muted); margin: 10px 0 0; }
+  .upd-list-wrap { margin-top: 14px; }
+  .upd-up-to-date { padding: 14px; border: 1px solid var(--border-subtle); border-radius: 8px; font-size: 13px; color: var(--muted); }
+  .upd-up-to-date strong { color: var(--fg); }
+
+  @media (max-width: 720px) {
+    .shell { flex-direction: column; gap: 0; }
+    .rail { display: none; }
+    .mobile-rail { display: block; }
+    .main { width: 100%; }
+    .view-head .grow { margin-left: 0; width: 100%; }
+    .search-input { width: 100%; }
+  }
+  @media (max-width: 420px) {
+    body { padding: 0 12px 32px; }
+    .masthead { gap: 8px; }
+    .masthead .ver { margin-left: 0; }
+    .views { margin-left: 0; width: 100%; }
+    .view-tab { padding: 6px 8px; }
+    .form-row > * { flex: 1 1 100%; }
+    .site .actions { width: 100%; }
+    .logbar .grow { margin-left: 0; }
+  }
   @media (prefers-reduced-motion: reduce) {
     .toggle, .toggle::after { transition: none; }
   }
-  /* Forced colors (Windows High Contrast): same switch rules as popup.html, plus the selected filter chip
-     and the borderless primary button, whose fill was their only boundary. */
+  /* Forced colors (Windows High Contrast): fill-only states need a real border/outline. */
   @media (forced-colors: active) {
     .toggle { border: 1px solid ButtonText; }
     .toggle::after { top: 1px; left: 1px; background: ButtonText; }
     .toggle.on { background: Highlight; border-color: Highlight; }
     .toggle.on::after { background: HighlightText; }
     .btn-primary { border: 1px solid ButtonText; }
-    .filter-chip[aria-pressed="true"] {
+    .filter-chip[aria-pressed="true"],
+    .view-tab[aria-selected="true"],
+    .rail-item[aria-current="true"],
+    .seg button[aria-pressed="true"] {
       forced-color-adjust: none;
       background: Highlight;
       border-color: Highlight;
       color: HighlightText;
     }
+    .card, .panel, .avail, .problem, .rail { border: 1px solid CanvasText; }
+    .pill-count, .flag, .state { border: 1px solid CanvasText; }
   }
 </style>
 </head>
+
 <body>
-  <h1>Dark Inverter Settings</h1>
+<header class="masthead">
+  <div class="logo" aria-hidden="true">D</div>
+  <h1>Dark Inverter</h1>
+  <span class="ver" id="versionLabel">v2.3.0</span>
+  <nav class="views" role="tablist" aria-label="Options views">
+    <button type="button" class="view-tab" id="tabLibrary" role="tab" data-view="library" aria-selected="true" aria-controls="viewLibrary">Library</button>
+    <button type="button" class="view-tab" id="tabSettings" role="tab" data-view="settings" aria-selected="false" aria-controls="viewSettings" tabindex="-1">Settings</button>
+    <button type="button" class="view-tab" id="tabProblems" role="tab" data-view="problems" aria-selected="false" aria-controls="viewProblems" tabindex="-1">Problems <span class="pill-count" id="problemsPill" hidden></span></button>
+    <button type="button" class="view-tab" id="tabUpdates" role="tab" data-view="updates" aria-selected="false" aria-controls="viewUpdates" tabindex="-1">Updates <span class="pill-count accent" id="updatePill" hidden></span></button>
+  </nav>
+</header>
 
-  <div class="prefs">
-    <div class="pref-card">
-      <div>
-        <div class="pref-title" id="contrastPrefLabel">Contrast guard</div>
-        <div class="pref-desc">Recolors hard-to-read text and links in Dynamic mode. AAA targets 7:1 (4.5:1 for large text) and may soften brand colors; AA targets 4.5:1 (3:1 for large text).</div>
-      </div>
-      <select id="contrastLevelSelect" aria-labelledby="contrastPrefLabel">
-        <option value="AAA">WCAG AAA</option>
-        <option value="AA">WCAG AA</option>
-        <option value="off">Off</option>
-      </select>
+<main>
+  <!-- ══════════════════ Library ══════════════════ -->
+  <section id="viewLibrary" role="tabpanel" aria-labelledby="tabLibrary">
+    <div class="mobile-rail">
+      <label for="mobileRailSelect">Showing</label>
+      <select id="mobileRailSelect"></select>
     </div>
-
-    <div class="pref-card">
-      <div>
-        <div class="pref-title" id="smartIconsLabel">Smart icon inversion (experimental)</div>
-        <div class="pref-desc">In Dynamic mode, small dark icons and logos that would vanish on the dark background are sampled and inverted. Photos, avatars and colorful logos are left alone.</div>
-      </div>
-      <button type="button" id="smartIconsToggle" class="toggle on" role="switch" aria-checked="true" aria-labelledby="smartIconsLabel"></button>
-    </div>
-
-    <div class="pref-card">
-      <div>
-        <div class="pref-title" id="agentBridgeLabel">Page testing bridge</div>
-        <div class="pref-desc">Allow page scripts to invoke the documented local testing bridge for element overrides. Keep this off during normal browsing.</div>
-      </div>
-      <button type="button" id="agentBridgeToggle" class="toggle" role="switch" aria-checked="false" aria-labelledby="agentBridgeLabel"></button>
-    </div>
-
-    <div class="pref-card backup">
-      <div>
-        <div class="pref-title" id="backupLabel">Backup &amp; share</div>
-        <div class="pref-desc">Save your sites and element overrides to a file, or add the ones from a file. Importing only adds entries you don't have yet and never changes existing ones. Preferences are not included.</div>
-        <p id="backupStatus" class="backup-status" role="status" aria-live="polite" hidden></p>
-      </div>
-      <div class="backup-actions" role="group" aria-labelledby="backupLabel">
-        <button type="button" id="exportBtn" class="btn-secondary">Export…</button>
-        <button type="button" id="importBtn" class="btn-secondary">Import…</button>
-        <input type="file" id="importFile" accept=".json,application/json" hidden>
-      </div>
-    </div>
-  </div>
-
-  <div class="columns">
-    <section>
-      <h2 id="sitesHeading" tabindex="-1">Saved Sites</h2>
-      <form id="addSiteForm" class="add-form" novalidate>
-        <div class="form-row">
-          <div class="input-pattern">
-            <input
-              id="newPattern"
-              type="text"
-              placeholder="e.g. https://*.example.com or example.com/tag/*"
-              aria-label="Domain or URL pattern"
-            >
+    <div class="shell">
+      <aside class="rail" aria-label="Library folders and filters">
+        <div id="folderRail"></div>
+        <div class="rail-head">
+          <span>Folders</span>
+          <button type="button" class="rail-add" id="newFolderBtn" aria-label="New folder" title="New folder">+</button>
+        </div>
+        <div id="folderList"></div>
+        <form id="newFolderForm" class="rail-new-folder" hidden novalidate>
+          <input id="newFolderName" type="text" placeholder="Folder name" aria-label="New folder name" maxlength="40">
+          <div class="form-actions">
+            <button type="submit" class="btn-primary btn-sm">Create</button>
+            <button type="button" class="btn-secondary btn-sm" id="cancelNewFolder">Cancel</button>
           </div>
-          <div class="input-tags">
-            <input
-              id="newTags"
-              type="text"
-              placeholder="Tags (comma-separated)"
-              aria-label="Tags (optional, comma-separated)"
-            >
+          <p id="newFolderError" class="error-msg" role="alert" hidden></p>
+        </form>
+        <div class="rail-sep"></div>
+        <div id="railUnmatchedWrap"></div>
+        <div class="rail-legend">
+          <span class="dot ok"></span> no problems
+          <span class="gap"></span>
+          <span class="flag">! needs a look</span>
+        </div>
+      </aside>
+
+      <div class="main">
+        <div class="view-head">
+          <div>
+            <h2 id="libraryTitle" tabindex="-1">All sites</h2>
+            <div class="sub" id="librarySub"></div>
           </div>
-          <div class="input-mode">
-            <select id="newMode" aria-label="Theme mode">
+          <form id="folderRenameForm" class="folder-rename-form" hidden novalidate>
+            <input id="folderRenameInput" type="text" aria-label="Folder name" maxlength="40">
+            <button type="submit" class="btn-primary btn-sm">Save</button>
+            <button type="button" class="btn-secondary btn-sm" id="cancelFolderRename">Cancel</button>
+          </form>
+          <div class="grow">
+            <input id="siteSearch" class="search-input" type="search" placeholder="Search sites…" aria-label="Search sites">
+            <div id="folderActions" class="folder-actions" hidden>
+              <button type="button" id="renameFolderBtn" class="btn-secondary">Rename folder</button>
+              <button type="button" id="folderUpBtn" class="btn-secondary" aria-label="Move folder up" title="Move folder up">↑</button>
+              <button type="button" id="folderDownBtn" class="btn-secondary" aria-label="Move folder down" title="Move folder down">↓</button>
+              <button type="button" id="deleteFolderBtn" class="btn-danger">Delete folder</button>
+            </div>
+          </div>
+        </div>
+
+        <p id="libraryStatus" class="status-msg" role="status" aria-live="polite" hidden></p>
+
+        <form id="addSiteForm" class="add-form" novalidate>
+          <div class="form-row">
+            <input id="newPattern" class="input-pattern" type="text" placeholder="example.com or https://*.example.com/tag/*" aria-label="Site pattern">
+            <select id="newFolder" class="input-folder" aria-label="Folder"></select>
+            <select id="newMode" class="input-mode" aria-label="Theme mode">
               <option value="dynamic">Dynamic</option>
               <option value="invert">Invert</option>
               <option value="light">Light</option>
             </select>
+            <button type="submit" class="btn-primary">Add site</button>
           </div>
-          <button type="submit" class="btn-primary">Add</button>
-        </div>
-        <div class="form-row">
-          <div class="input-excludes">
-            <input
-              id="newExcludes"
-              type="text"
-              placeholder="Exclude (comma-separated)"
-              aria-label="Exclude paths, subdomains, query params, or hashes"
-            >
+          <div class="form-row">
+            <input id="newTags" class="input-tags" type="text" placeholder="tags: docs, forum" aria-label="Tags (comma-separated)">
+            <input id="newExcludes" class="input-excludes" type="text" placeholder="Exclude (comma-separated)" aria-label="Exclude paths, subdomains, query params, or hashes">
           </div>
-        </div>
-        <p class="hint">
-          Supports subdomains (<code>*.example.com</code>), paths (<code>/tag/*</code>), query (<code>?tag=x</code>), and <code>#hash</code>.
-        </p>
-        <p class="hint-excludes">
-          <strong>Exclude</strong> — skip this site when the URL matches any of:<br>
-          <code>/path/*</code> path &nbsp;·&nbsp;
-          <code>sub.domain.com</code> subdomain &nbsp;·&nbsp;
-          <code>?param=val</code> query &nbsp;·&nbsp;
-          <code>#fragment</code> hash<br>
-          e.g. <code>/private/*, admin.example.com, ?page=2, #checkout</code>
-        </p>
-        <p id="addError" class="error-msg" role="alert" hidden></p>
-      </form>
+          <p class="hint">Folders organise; tags filter inside the current folder. <code>example.com</code> covers every page, <code>example.com/docs</code> only that path. <strong>Exclude</strong>: <code>/path/*</code>, subdomain, <code>?param=val</code>, <code>#hash</code>.</p>
+          <p id="addError" class="error-msg" role="alert" hidden></p>
+        </form>
 
-      <div id="tagFilter" class="tag-filter" role="group" aria-label="Filter saved sites by tag" hidden></div>
-      <div id="siteList"></div>
-      <button id="clearAll" class="clear-all" type="button" hidden>Clear All Sites</button>
-    </section>
+        <div id="tagFilter" class="tag-filter" role="group" aria-label="Filter saved sites by tag" hidden></div>
+        <div id="siteList"></div>
+        <button id="clearAll" class="clear-all" type="button" hidden>Clear all sites</button>
+        <div id="unmatchedOverrides" class="unmatched-block" hidden></div>
 
-    <section>
-      <h2 id="overridesHeading" tabindex="-1">Element Overrides</h2>
-      <form id="addOverrideForm" class="add-form" novalidate>
-        <div class="form-row">
-          <div class="input-tags">
-            <input
-              id="ovOrigin"
-              type="text"
-              placeholder="Site origin or pattern (e.g. https://example.com)"
-              aria-label="Override site origin or pattern"
-            >
+        <div class="override-manual">
+          <details id="manualOverrideDetails">
+            <summary>Add an element override by hand</summary>
+            <form id="addOverrideForm" class="add-form" novalidate>
+              <div class="form-row">
+                <input id="ovOrigin" class="input-pattern" type="text" placeholder="Site origin or pattern (e.g. https://example.com)" aria-label="Override site origin or pattern">
+                <input id="ovSelector" class="input-pattern" type="text" placeholder="CSS selector, or host >>> inner" aria-label="Override CSS selector">
+              </div>
+              <div class="form-row">
+                <select id="ovAction" class="input-action" aria-label="Override action">
+                  <option value="invert">Invert</option>
+                  <option value="keep">Keep original</option>
+                  <option value="contrast">High contrast</option>
+                </select>
+                <button type="submit" class="btn-primary">Add override</button>
+              </div>
+              <p id="ovError" class="error-msg" role="alert" hidden></p>
+            </form>
+          </details>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════════ Settings ══════════════════ -->
+  <section id="viewSettings" role="tabpanel" aria-labelledby="tabSettings" hidden>
+    <div class="view-head">
+      <div><h2>Settings</h2><div class="sub">Global preferences for every saved site.</div></div>
+    </div>
+    <div class="settings-wrap">
+      <div class="panel">
+        <div class="opt-row">
+          <div>
+            <div class="ttl" id="contrastPrefLabel">Contrast guard</div>
+            <div class="desc">Recolors hard-to-read text and links in Dynamic mode. AAA targets 7:1 (4.5:1 for large text); AA targets 4.5:1 (3:1 for large text).</div>
           </div>
-          <div class="input-pattern">
-            <input
-              id="ovSelector"
-              type="text"
-              placeholder="CSS selector (e.g. .banner, #hero, my-app >>> .logo)"
-              aria-label="Override CSS selector"
-            >
-          </div>
-          <div class="input-mode">
-            <select id="ovAction" aria-label="Override action">
-              <option value="invert">Invert</option>
-              <option value="keep">Keep original</option>
-              <option value="contrast">High contrast</option>
+          <div class="control">
+            <select id="contrastLevelSelect" aria-labelledby="contrastPrefLabel">
+              <option value="AAA">WCAG AAA</option>
+              <option value="AA">WCAG AA</option>
+              <option value="off">Off</option>
             </select>
           </div>
-          <button type="submit" class="btn-primary">Add</button>
         </div>
-        <p id="ovError" class="error-msg" role="alert" hidden></p>
-      </form>
-      <div id="overrideList"></div>
-    </section>
-  </div>
+        <div class="opt-row">
+          <div>
+            <div class="ttl" id="smartIconsLabel">Smart icon inversion (experimental)</div>
+            <div class="desc">In Dynamic mode, small dark icons and logos that would vanish on the dark background are sampled and inverted. Photos, avatars and colorful logos are left alone.</div>
+          </div>
+          <div class="control">
+            <button type="button" id="smartIconsToggle" class="toggle on" role="switch" aria-checked="true" aria-labelledby="smartIconsLabel"></button>
+          </div>
+        </div>
+        <div class="opt-row">
+          <div>
+            <div class="ttl" id="agentBridgeLabel">Page testing bridge</div>
+            <div class="desc">Allow page scripts to invoke the documented local testing bridge for element overrides. Keep this off during normal browsing.</div>
+          </div>
+          <div class="control">
+            <button type="button" id="agentBridgeToggle" class="toggle" role="switch" aria-checked="false" aria-labelledby="agentBridgeLabel"></button>
+          </div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="opt-row">
+          <div>
+            <div class="ttl" id="backupLabel">Backup &amp; share</div>
+            <div class="desc">Save your sites, folders and element overrides to a file, or add the ones from a file. Importing only adds entries you don't have yet and never changes existing ones. Preferences are not included.</div>
+            <p id="backupStatus" class="backup-status" role="status" aria-live="polite" hidden></p>
+          </div>
+          <div class="backup-actions" role="group" aria-labelledby="backupLabel">
+            <button type="button" id="exportBtn" class="btn-secondary">Export…</button>
+            <button type="button" id="importBtn" class="btn-secondary">Import…</button>
+            <input type="file" id="importFile" accept=".json,application/json" hidden>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
 
-  <script src="site-matcher.js"></script>
-  <script src="options.js"></script>
+  <!-- ══════════════════ Problems ══════════════════ -->
+  <section id="viewProblems" role="tabpanel" aria-labelledby="tabProblems" hidden>
+    <div class="view-head">
+      <div>
+        <h2 id="problemsHeading" tabindex="-1">Problems</h2>
+        <div class="sub" id="problemsSub"></div>
+      </div>
+      <div class="grow">
+        <div class="seg" role="group" aria-label="Filter problems">
+          <button type="button" data-problem-filter="all" aria-pressed="true">All</button>
+          <button type="button" data-problem-filter="attention" aria-pressed="false">Needs attention</button>
+          <button type="button" data-problem-filter="site" aria-pressed="false">By site</button>
+        </div>
+      </div>
+    </div>
+    <div id="problemList"></div>
+    <div class="logbar">
+      <span id="problemsLogInfo"></span>
+      <span class="grow">
+        <button type="button" id="downloadProblemsBtn" class="btn-secondary">Download .json</button>
+        <button type="button" id="copyProblemsBtn" class="btn-secondary">Copy all</button>
+        <button type="button" id="clearProblemsBtn" class="btn-ghost">Clear log</button>
+      </span>
+    </div>
+  </section>
+
+  <!-- ══════════════════ Updates ══════════════════ -->
+  <section id="viewUpdates" role="tabpanel" aria-labelledby="tabUpdates" hidden>
+    <div class="upd-grid">
+      <div class="upd-col">
+        <div class="view-head upd-view-head">
+          <div><h2>Updates</h2><div class="sub" id="updatesCurrent"></div></div>
+        </div>
+        <div class="panel">
+          <div class="opt-row">
+            <div>
+              <div class="ttl" id="checkUpdatesLabel">Check for updates</div>
+              <div class="desc">Asks GitHub for the newest release. Nothing is downloaded or installed without you.</div>
+            </div>
+            <div class="control">
+              <button type="button" id="checkUpdatesBtn" class="btn-primary" aria-labelledby="checkUpdatesLabel">Check now</button>
+            </div>
+          </div>
+          <div class="opt-row">
+            <div>
+              <div class="ttl" id="autoUpdateLabel">Check automatically</div>
+              <div class="desc">A quiet background check. A dot appears on the toolbar icon when a newer version is found.</div>
+            </div>
+            <div class="control">
+              <button type="button" id="updateAutoToggle" class="toggle" role="switch" aria-checked="false" aria-labelledby="autoUpdateLabel"></button>
+            </div>
+          </div>
+          <div class="opt-row">
+            <div>
+              <div class="ttl" id="updateIntervalLabel">How often</div>
+              <div class="desc">Daily is enough; releases are not frequent.</div>
+            </div>
+            <div class="control">
+              <select id="updateIntervalSelect" aria-labelledby="updateIntervalLabel">
+                <option value="24">Daily</option>
+                <option value="168">Weekly</option>
+              </select>
+            </div>
+          </div>
+          <p id="updateLastChecked" class="note-soft" role="status" aria-live="polite"></p>
+        </div>
+        <div class="panel upd-list-wrap">
+          <p class="sub-h">Update log</p>
+          <ul id="updateLogList" class="ulog"></ul>
+          <p id="updateLogEmpty" class="empty" hidden>No checks yet.</p>
+        </div>
+      </div>
+      <div class="upd-col" id="updateAvailableCol"></div>
+    </div>
+  </section>
+</main>
+
+<script src="site-matcher.js"></script>
+<script src="options.js"></script>
 </body>
 </html>
