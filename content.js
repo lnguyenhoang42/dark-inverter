@@ -66,6 +66,134 @@
     if (diagNotes.length > 20) diagNotes.shift();
   }
 
+  // Page-side problems sent to the background's single-writer health log (Options → Problems).
+  // Repeat reports for the same code and target are collapsed so a chatty page cannot flood the ring.
+  const healthSent = new Map();
+  const HEALTH_DEDUPE_MS = 10 * 60 * 1000;
+  function reportHealth(record, dedupeKey) {
+    try {
+      if (!chrome.runtime || !chrome.runtime.id) return;
+      const now = Date.now();
+      const key = dedupeKey || `${record.area || ""}|${record.code || ""}|${record.selector || ""}|${record.origin || ""}`;
+      const last = healthSent.get(key);
+      if (last && now - last < HEALTH_DEDUPE_MS) return;
+      healthSent.set(key, now);
+      if (healthSent.size > 120) {
+        for (const [k, t] of healthSent) {
+          if (now - t > HEALTH_DEDUPE_MS) healthSent.delete(k);
+        }
+      }
+      chrome.runtime.sendMessage(
+        {
+          type: "health-log",
+          record: {
+            ...record,
+            origin: record.origin || location.origin,
+            path: record.path || location.pathname,
+          },
+        },
+        () => {
+          // Reading lastError silences "receiving end does not exist" after an extension reload.
+          void chrome.runtime.lastError;
+        }
+      );
+    } catch {
+      // Extension context gone or storage unavailable; the diagnostic log still has the note.
+    }
+  }
+
+  function reportFetchFailure(kind, url, res) {
+    const error = res && typeof res.error === "string" ? res.error : "";
+    if (!error || /not enabled/i.test(error)) return;
+    let host = "";
+    try {
+      host = new URL(url, location.href).host;
+    } catch {
+      // Ignore malformed URL
+    }
+    const label = host || "another site";
+    if (kind === "css") {
+      reportHealth(
+        {
+          level: "warn",
+          area: "fetch",
+          code: "stylesheet-fetch-failed",
+          message: `A stylesheet from ${label} could not be read (${error.slice(0, 100)}).`,
+          hint: "Its colors stay as authored until that stylesheet loads. The rest of the page is still adapted.",
+        },
+        `fetch-css|${host}`
+      );
+    } else {
+      reportHealth(
+        {
+          level: "info",
+          area: "fetch",
+          code: "image-fetch-failed",
+          message: `An icon image from ${label} could not be checked for inversion (${error.slice(0, 100)}).`,
+          hint: "It keeps its original colors; no action is needed.",
+        },
+        `fetch-image|${host}`
+      );
+    }
+  }
+
+  // Live override status (Options → Problems/Library): which saved selectors still match this page.
+  // Background.js is the single writer of overrideStatus.
+  let currentOverrideByKey = new Map();
+  let overrideStatusTimer = null;
+  let overrideAppliedThisPass = false;
+
+  function computeOverrideStatusSnapshots() {
+    const snapshots = [];
+    for (const [key, list] of currentOverrideByKey) {
+      const matched = [];
+      const missing = [];
+      const seen = new Set();
+      for (const o of list) {
+        if (!o || !o.enabled || typeof o.selector !== "string") continue;
+        if (seen.has(o.selector)) continue;
+        seen.add(o.selector);
+        let found = false;
+        try {
+          found = queryOverrideTargets(o.selector).length > 0;
+        } catch {
+          found = false;
+        }
+        (found ? matched : missing).push(o.selector);
+      }
+      if (matched.length || missing.length) snapshots.push({ key, matched, missing });
+    }
+    return snapshots;
+  }
+
+  function reportOverrideStatusNow() {
+    const snapshots = computeOverrideStatusSnapshots();
+    for (const snap of snapshots) {
+      try {
+        if (!chrome.runtime || !chrome.runtime.id) break;
+        chrome.runtime.sendMessage(
+          { type: "override-status", key: snap.key, matched: snap.matched, missing: snap.missing },
+          () => {
+            void chrome.runtime.lastError;
+          }
+        );
+      } catch {
+        break;
+      }
+    }
+    return snapshots;
+  }
+
+  // Debounced and not reset by later passes, so SPA content has a moment to render before a selector
+  // is reported missing.
+  function scheduleOverrideStatusReport(delay = 2500) {
+    if (overrideStatusTimer) return;
+    overrideStatusTimer = setTimeout(() => {
+      overrideStatusTimer = null;
+      reportOverrideStatusNow();
+    }, delay);
+  }
+
   // Invert-mode state
   let observer = null;
   let bodyWaitObserver = null;
@@ -129,7 +257,10 @@
               try {
                 chrome.runtime.sendMessage({ type: "fetch-css", url }, (res) => {
                   if (chrome.runtime.lastError) resolve({ ok: false });
-                  else resolve(res || { ok: false });
+                  else {
+                    if (res && res.ok === false) reportFetchFailure("css", url, res);
+                    resolve(res || { ok: false });
+                  }
                 });
               } catch {
                 resolve({ ok: false });
@@ -150,7 +281,10 @@
               try {
                 chrome.runtime.sendMessage({ type: "fetch-image", url }, (res) => {
                   if (chrome.runtime.lastError) resolve({ ok: false });
-                  else resolve(res || { ok: false });
+                  else {
+                    if (res && res.ok === false) reportFetchFailure("image", url, res);
+                    resolve(res || { ok: false });
+                  }
                 });
               } catch {
                 resolve({ ok: false });
@@ -543,6 +677,7 @@
     // those roots, so they are kept and only the ones no longer needed are pruned at the end.
     clearOverrides(true);
     const usedRoots = new Set();
+    overrideAppliedThisPass = false;
     try {
       applyOverrideMarks(usedRoots);
     } finally {
@@ -552,6 +687,7 @@
         overrideShadowRoots.delete(sr);
       }
     }
+    if (overrideAppliedThisPass) scheduleOverrideStatusReport();
   }
 
   function applyOverrideMarks(usedRoots) {
@@ -564,6 +700,7 @@
     if (currentMode === "invert" && invertSkipped) {
       return;
     }
+    overrideAppliedThisPass = true;
     if (currentMode === "dynamic") ensureOverrideStyle();
     const shadowCss = buildShadowOverrideCss();
     for (const o of currentOverrides) {
@@ -1321,22 +1458,28 @@
   }
 
   function collectMatchingOverrides(overridesObj, href, origin) {
+    const byKey = new Map();
     if (!overridesObj || typeof overridesObj !== "object" || Array.isArray(overridesObj)) {
-      return [];
+      return { items: [], byKey };
     }
     const collected = [];
     const seen = new Set();
     for (const [key, list] of Object.entries(overridesObj)) {
       if (!Array.isArray(list)) continue;
       if (key !== origin && !matcher.matchesSitePattern(key, href)) continue;
+      const localSeen = new Set();
       for (const item of list) {
         if (!item || typeof item.selector !== "string") continue;
-        if (seen.has(item.selector)) continue;
-        seen.add(item.selector);
-        collected.push(item);
+        if (localSeen.has(item.selector)) continue;
+        localSeen.add(item.selector);
+        if (!seen.has(item.selector)) {
+          seen.add(item.selector);
+          collected.push(item);
+        }
       }
+      if (localSeen.size > 0) byKey.set(key, list);
     }
-    return collected;
+    return { items: collected, byKey };
   }
 
   async function syncFromStorage() {
@@ -1357,7 +1500,9 @@
       const href = location.href;
       lastUrl = href;
       const settings = matcher.resolveSiteSettings(darkSites, href);
-      const siteOverrides = collectMatchingOverrides(overrides, href, location.origin);
+      const collected = collectMatchingOverrides(overrides, href, location.origin);
+      const siteOverrides = collected.items;
+      currentOverrideByKey = collected.byKey;
       currentSiteFixes = settings && siteFixesApi ? siteFixesApi.resolveSiteFixes(href, matcher) : null;
       hintSelectors = currentSiteFixes ? Array.from(currentSiteFixes.darkHints) : [];
       if (dynamicEngine) dynamicEngine.setSiteFixes(currentSiteFixes);
@@ -1368,7 +1513,20 @@
         settings ? settings.detect : true
       );
     } catch (err) {
-      diagNote(`sync failed: ${(err && err.message) || err}`);
+      const detail = (err && err.message) || String(err);
+      diagNote(`sync failed: ${detail}`);
+      reportHealth(
+        {
+          level: "error",
+          area: "apply",
+          origin: location.origin,
+          path: location.pathname,
+          code: "sync-failed",
+          message: `Dark Inverter could not apply on ${location.hostname}.`,
+          hint: "Reload the page. If it keeps happening, copy the diagnostic log from the popup and open an issue.",
+        },
+        `sync-failed|${location.origin}`
+      );
       setAgentBridgeEnabled(false);
       clearPreloadShield();
     }
@@ -1738,6 +1896,15 @@
     }
     if (msg?.type === "override-list") {
       sendResponse({ ok: true, key: getOverrideKey(), overrides: Array.isArray(currentOverrides) ? currentOverrides : [] });
+      return false;
+    }
+    if (msg?.type === "override-check") {
+      if (overrideStatusTimer) {
+        clearTimeout(overrideStatusTimer);
+        overrideStatusTimer = null;
+      }
+      const statuses = reportOverrideStatusNow();
+      sendResponse({ ok: true, key: getOverrideKey(), statuses });
       return false;
     }
   });

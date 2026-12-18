@@ -9,6 +9,18 @@ Switch any site's theme cleanly with one click — powered by a semantic **Dynam
 
 ---
 
+## What's new in 2.3.0
+
+- **Redesigned Options:** a Library with folders, tags, search, and **List / Cards** layouts; settings, Problems, and Updates are tabs in one place. The compact List layout fits many more sites on screen, and sites without overrides no longer take an extra row.
+- **Drag-and-drop folders:** drag a saved site onto any folder in the rail (or onto Uncategorised) to move it; **Move…** remains for keyboard and touch.
+- **Nested element overrides:** overrides are grouped under their site with applied / not-found status, edit, rename, retest, and remove actions.
+- **Problems view:** recent apply failures and overrides whose selector no longer matches are collected in one place, with copy/download diagnostics and 7-day retention.
+- **Updates view:** optional on-demand or automatic GitHub release checks (off by default) with release notes shown in place.
+- **Storage v3:** automatic migration splits site rules from tags/folder metadata and never loses existing sites or overrides.
+- **New extension icon:** the Dark Inverter emblem now appears in the toolbar and Extensions page.
+
+---
+
 ## Setup
 
 Make sure to enable developer mode first.
@@ -22,12 +34,15 @@ Make sure to enable developer mode first.
 - **Dynamic CSS Engine (default):** Rewrites CSS colors and custom properties semantically without putting `filter` on `<body>`/`<html>`, so `position: fixed` sidebars and modals (e.g. YouTube navigation, language/confirmation dialogs), video embeds, fullscreen players, photos, and native emojis stay 100% intact. Pages that are already dark (YouTube, Reddit, Facebook, dark wikis, ...) are detected and left unchanged by default; choose **Light** mode to turn a dark page light instead, or untick "Leave the page unchanged if it already has this theme" to always apply. Keeps up with pages that change after load: CSS-in-JS rules, constructable/adopted stylesheets, nested Shadow DOM, class/style toggles, and SVG `fill`/`stroke` attributes are all re-themed.
 - **Contrast Guard & Per-Site Clarity Slider (Off / AA / AAA / 3:1–10:1):** Selectable globally and per-site in Popup & Options (default **WCAG AAA**). In Dynamic mode it finds hard-to-read text, links, and inputs and adjusts their lightness while keeping their hue: AAA targets 7:1 (4.5:1 for large text), AA targets 4.5:1 (3:1 for large text), or fine-tune any target ratio with the contrast slider. It never lowers an element's existing contrast. Where text alone cannot reach the target (e.g. saturated red/blue buttons), the button background is adjusted too.
 - **Zero-Flash Loading:** Registers dynamic `document_start` preload scripts so saved sites stay dark from the very first paint while loading.
-- **Flexible Site Rules, Modes & Tags:** Add or edit saved sites in Options for subdomains (`*.example.com`), paths (`/tag/*`), queries (`?tag=x`), and `#hash` fragments, choose per-site `Dynamic`, `Invert`, or `Light` mode, and organize sites with filterable tags.
+- **Folders, Site Rules, Modes & Tags:** Add or edit saved sites in Options for subdomains (`*.example.com`), paths (`/tag/*`), queries (`?tag=x`), and `#hash` fragments, choose per-site `Dynamic`, `Invert`, or `Light` mode, and organize sites into folders and filterable tags. Pick the compact **List** layout (one row per site) or **Cards** with room for overrides; drag a site onto a folder in the rail (or onto Uncategorised) to move it, or use **Move…** for keyboard and touch. Deleting a folder never deletes the sites inside it.
 - **Invert Fallback Mode:** Classic `invert(100%) hue-rotate(180deg)` mode with video-player container protection, Shadow DOM media support, and React-safe native Unicode emoji preservation for canvas/PDF edge cases.
-- **Element Picker:** Pick specific elements on any page and choose how to fix them — **Invert** (icons/canvases), **Keep original** (logos/swatches), or **High contrast** (boost text clarity) — with editable actions in Options and on-demand match counts in the popup. Works inside web components too (Reddit, YouTube): such picks are saved as `host >>> inner` selectors.
-- **Backup & Share:** Export your saved sites and element overrides to a JSON file from Options, or import one. Importing only adds entries you don't have yet and never changes existing ones; nothing is fetched remotely.
+- **Element Picker & Nested Overrides:** Pick specific elements on any page and choose how to fix them — **Invert** (icons/canvases), **Keep original** (logos/swatches), or **High contrast** (boost text clarity) — with editable actions in Options and on-demand match counts in the popup. Works inside web components too (Reddit, YouTube): such picks are saved as `host >>> inner` selectors. Overrides are grouped by site in Options so you can edit, toggle, rename, or remove them together.
+- **Problems & Updates Views:** Options → **Problems** lists recent apply failures and element overrides that no longer match anything, with one-click retest, reload, or remove actions (records expire after 7 days). Options → **Updates** checks GitHub releases only when you press **Check now** or enable automatic checks (off by default, every 24 hours or weekly) and shows release notes in place.
+- **Backup & Share:** Export your saved sites, folders, and element overrides to a JSON file from Options, or import one. Importing only adds entries you don't have yet and never changes existing ones (restoring original timestamps for sites you already have). Export and import run locally and upload nothing.
 - **Built-in Site Fixes:** A small bundled table handles pages a generic engine cannot reach on its own: Google Docs' canvas-rendered editor and sprite icons, the Fandom logo, and the native dark themes of Facebook, YouTube and Reddit. It ships with the extension and is never fetched remotely.
 - **Smart Icon Inversion (experimental):** In Dynamic mode, small dark monochrome icons, sprites and logos that would vanish on the dark background are sampled once and inverted; photos, avatars and colorful logos are left alone. Can be turned off in Options.
+- **Network Use:** Beyond normal page browsing, requests are limited to cross-origin stylesheets and small images needed for Dynamic mode and Smart Icon sampling (cookies/credentials are omitted), plus the optional GitHub release check described above. No browsing history, page content, or settings are uploaded.
+
 > ⚠️ This extension inverts page colors. Some sites may display incorrectly. Use element overrides to fix specific issues.
 
 ---

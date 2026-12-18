@@ -395,16 +395,52 @@
     return out;
   }
 
+  const MAX_FOLDER_NAME_LENGTH = 60;
+  const MAX_FOLDER_ID_LENGTH = 64;
+  const MAX_FOLDERS = 200;
+
+  function normalizeFolderId(raw) {
+    if (typeof raw !== "string") return null;
+    const id = raw.trim();
+    if (!id || id.length > MAX_FOLDER_ID_LENGTH) return null;
+    if (!/^[A-Za-z0-9_-]+$/.test(id)) return null;
+    return id;
+  }
+
+  /** Folders are an ordered list of { id, name, order }; ids and names are unique, order dense 0..n. */
+  function normalizeFolders(rawFolders) {
+    if (!Array.isArray(rawFolders)) return [];
+    const out = [];
+    const seenIds = new Set();
+    const seenNames = new Set();
+    for (const entry of rawFolders) {
+      if (!entry || typeof entry !== "object") continue;
+      const id = normalizeFolderId(entry.id);
+      const name = typeof entry.name === "string" ? entry.name.trim().slice(0, MAX_FOLDER_NAME_LENGTH) : "";
+      if (!id || !name) continue;
+      const nameKey = name.toLowerCase();
+      if (seenIds.has(id) || seenNames.has(nameKey)) continue;
+      seenIds.add(id);
+      seenNames.add(nameKey);
+      out.push({ id, name, order: out.length });
+      if (out.length >= MAX_FOLDERS) break;
+    }
+    return out;
+  }
+
   function normalizeSiteEntry(entry) {
     if (typeof entry === "string") {
       const normalized = normalizePatternString(entry);
-      return normalized ? { pattern: normalized, tags: [], mode: "dynamic", detect: true, contrast: null, excludes: [] } : null;
+      return normalized
+        ? { pattern: normalized, folderId: null, tags: [], mode: "dynamic", detect: true, contrast: null, excludes: [] }
+        : null;
     }
     if (entry && typeof entry === "object" && typeof entry.pattern === "string") {
       const normalized = normalizePatternString(entry.pattern);
       if (!normalized) return null;
       return {
         pattern: normalized,
+        folderId: normalizeFolderId(entry.folderId),
         tags: normalizeTags(entry.tags),
         mode: normalizeMode(entry.mode),
         detect: normalizeDetect(entry.detect),
@@ -427,6 +463,7 @@
         if (normalized.mode !== "dynamic") existing.mode = normalized.mode;
         existing.detect = existing.detect && normalized.detect;
         if (normalized.contrast !== null) existing.contrast = normalized.contrast;
+        if (!existing.folderId && normalized.folderId) existing.folderId = normalized.folderId;
         existing.excludes = normalizeExcludes([...existing.excludes, ...normalized.excludes]);
       } else {
         byPattern.set(normalized.pattern, normalized);
@@ -853,8 +890,224 @@
   }
 
   // ---- Settings export / import ----------------------------------------------------------------------
+  // ---- Storage helpers (schema v3) ------------------------------------------------------------------
+
+  /**
+   * Normalizes the per-pattern UI metadata map: { tags, folderId, changedAt }. Kept separate from
+   * darkSites so tag/folder edits never touch the engine rule list.
+   */
+  function normalizeSiteMeta(rawMeta, knownPatterns) {
+    const out = {};
+    if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) return out;
+    const known = knownPatterns instanceof Set ? knownPatterns : null;
+    for (const [pattern, value] of Object.entries(rawMeta)) {
+      if (known && !known.has(pattern)) continue;
+      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+      const changedAt = Number.isFinite(value.changedAt) && value.changedAt > 0 ? Math.floor(value.changedAt) : null;
+      out[pattern] = {
+        tags: normalizeTags(value.tags),
+        folderId: normalizeFolderId(value.folderId),
+        changedAt,
+      };
+    }
+    return out;
+  }
+
+  /** Strips UI metadata from combined site entries: { darkSites: rules, siteMeta: meta }. */
+  function splitSiteStorage(rawSites) {
+    const rules = [];
+    const meta = {};
+    for (const site of normalizeSites(rawSites)) {
+      rules.push({
+        pattern: site.pattern,
+        mode: site.mode,
+        detect: site.detect,
+        contrast: site.contrast,
+        excludes: site.excludes,
+      });
+      meta[site.pattern] = { tags: site.tags, folderId: site.folderId };
+    }
+    return { darkSites: rules, siteMeta: meta };
+  }
+
+  /** Rejoins engine rules with UI metadata for Options/export. Entries include folderId, tags, changedAt. */
+  function combineSiteStorage(rawRules, rawMeta) {
+    const rules = normalizeSites(rawRules);
+    const known = new Set(rules.map((r) => r.pattern));
+    const meta = normalizeSiteMeta(rawMeta, known);
+    return rules.map((rule) => {
+      const m = meta[rule.pattern] || { tags: [], folderId: null, changedAt: null };
+      return {
+        ...rule,
+        folderId: m.folderId,
+        tags: m.tags,
+        changedAt: m.changedAt,
+      };
+    });
+  }
+
+  /**
+   * Rebuilds an older storage dump into schema v3. Returns null when the dump is already current.
+   * Pure: caller writes the returned keys. Tags/folderId inside legacy darkSites move to siteMeta.
+   */
+  function rebuildStorage(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    if (raw.storageVersion === STORAGE_VERSION) return null;
+    const legacySites = normalizeSites(Array.isArray(raw.darkSites) ? raw.darkSites : []);
+    const patterns = new Set(legacySites.map((s) => s.pattern));
+    const previousMeta = normalizeSiteMeta(raw.siteMeta, patterns);
+    const siteMeta = {};
+    const darkSites = [];
+    for (const site of legacySites) {
+      const prev = previousMeta[site.pattern];
+      darkSites.push({
+        pattern: site.pattern,
+        mode: site.mode,
+        detect: site.detect,
+        contrast: site.contrast,
+        excludes: site.excludes,
+      });
+      siteMeta[site.pattern] = {
+        tags: site.tags.length ? site.tags : prev ? prev.tags : [],
+        folderId: site.folderId || (prev ? prev.folderId : null),
+        changedAt: prev ? prev.changedAt : null,
+      };
+    }
+    const folders = normalizeFolders(raw.folders);
+    const folderIds = new Set(folders.map((f) => f.id));
+    for (const meta of Object.values(siteMeta)) {
+      if (meta.folderId && !folderIds.has(meta.folderId)) meta.folderId = null;
+    }
+    return {
+      storageVersion: STORAGE_VERSION,
+      darkSites,
+      siteMeta,
+      folders,
+    };
+  }
+
+  // ---- Health / update logs -------------------------------------------------------------------------
+
+  const HEALTH_MAX_RECORDS = 200;
+  const HEALTH_MAX_BYTES = 65536;
+  const HEALTH_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+  const HEALTH_LEVELS = new Set(["error", "warn", "info"]);
+  const HEALTH_AREAS = new Set(["apply", "override", "registration", "fetch", "storage", "options", "updates"]);
+  const UPDATE_LOG_MAX = 50;
+
+  function clampText(value, max) {
+    if (typeof value !== "string") return "";
+    const s = value.replace(/\s+/g, " ").trim();
+    return s.length > max ? s.slice(0, max) : s;
+  }
+
+  /** Drops credentials, query strings and fragments so a stored address cannot carry tokens. */
+  function stripUrlSecrets(value) {
+    if (typeof value !== "string") return "";
+    return value.replace(/\/\/[^/@\s]+@/g, "//").replace(/[?#][^\s]*$/, "");
+  }
+
+  function normalizeHealthRecord(raw, now) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const at = Number.isFinite(raw.at) && raw.at > 0 ? Math.floor(raw.at) : now || Date.now();
+    const level = HEALTH_LEVELS.has(raw.level) ? raw.level : "warn";
+    const area = HEALTH_AREAS.has(raw.area) ? raw.area : "apply";
+    const origin = clampText(stripUrlSecrets(typeof raw.origin === "string" ? raw.origin : ""), 200);
+    const path = clampText(stripUrlSecrets(typeof raw.path === "string" ? raw.path : ""), 300);
+    const selector = clampText(typeof raw.selector === "string" ? raw.selector : "", 512);
+    const code = clampText(typeof raw.code === "string" ? raw.code : "", 48);
+    const message = clampText(typeof raw.message === "string" ? raw.message : "", 240);
+    const hint = clampText(typeof raw.hint === "string" ? raw.hint : "", 240);
+    if (!message && !code) return null;
+    return { at, level, area, origin, path, selector, code, message, hint };
+  }
+
+  function healthLogByteLength(list) {
+    try {
+      return JSON.stringify(list).length;
+    } catch {
+      return HEALTH_MAX_BYTES + 1;
+    }
+  }
+
+  /**
+   * Appends a record to the health ring: prunes entries older than 7 days, collapses an identical
+   * unresolved record from the last hour, then trims to the record count and byte caps.
+   */
+  function appendHealthRecord(rawList, rawRecord, now) {
+    const t = Number.isFinite(now) ? now : Date.now();
+    const record = normalizeHealthRecord(rawRecord, t);
+    const list = [];
+    if (Array.isArray(rawList)) {
+      for (const item of rawList) {
+        const norm = normalizeHealthRecord(item, t);
+        if (norm && t - norm.at <= HEALTH_MAX_AGE_MS) list.push(norm);
+      }
+    }
+    if (!record) return list;
+    const duplicate = list.some(
+      (item) =>
+        t - item.at <= 60 * 60 * 1000 &&
+        item.area === record.area &&
+        item.code === record.code &&
+        item.origin === record.origin &&
+        item.selector === record.selector
+    );
+    if (!duplicate) {
+      list.push(record);
+      while (list.length > HEALTH_MAX_RECORDS) list.shift();
+      while (list.length > 0 && healthLogByteLength(list) > HEALTH_MAX_BYTES) list.shift();
+    }
+    return list;
+  }
+
+  function normalizeOverrideStatus(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    for (const [key, entry] of Object.entries(raw)) {
+      if (!isValidOverrideKey(key) || !entry || typeof entry !== "object") continue;
+      const at = Number.isFinite(entry.at) && entry.at > 0 ? Math.floor(entry.at) : 0;
+      const cleanList = (value) =>
+        Array.isArray(value)
+          ? value.filter((s) => typeof s === "string").map((s) => clampText(s, 512)).filter(Boolean).slice(0, 200)
+          : [];
+      out[key] = {
+        at,
+        checked: Math.max(0, Math.min(200, Number.isFinite(entry.checked) ? Math.floor(entry.checked) : 0)),
+        matched: cleanList(entry.matched),
+        missing: cleanList(entry.missing),
+      };
+    }
+    return out;
+  }
+
+  function appendUpdateLog(rawList, rawEntry, now) {
+    const t = Number.isFinite(now) ? now : Date.now();
+    const list = [];
+    if (Array.isArray(rawList)) {
+      for (const item of rawList) {
+        if (!item || typeof item !== "object") continue;
+        const at = Number.isFinite(item.at) && item.at > 0 ? Math.floor(item.at) : 0;
+        const text = clampText(typeof item.text === "string" ? item.text : "", 200);
+        if (at && text) list.push({ at, text });
+      }
+    }
+    if (rawEntry && typeof rawEntry === "object") {
+      const at = Number.isFinite(rawEntry.at) && rawEntry.at > 0 ? Math.floor(rawEntry.at) : t;
+      const text = clampText(typeof rawEntry.text === "string" ? rawEntry.text : "", 200);
+      if (text) {
+        list.push({ at, text });
+        while (list.length > UPDATE_LOG_MAX) list.shift();
+      }
+    }
+    return list;
+  }
+
   const SETTINGS_FORMAT = "dark-inverter-settings";
-  const SETTINGS_VERSION = 1;
+  const SETTINGS_VERSION = 2;
+  // Storage schema version. 3 splits engine rules (darkSites) from UI metadata (siteMeta: tags/folder/changedAt)
+  // so organising a site never rewrites the rule list the content-script planner depends on.
+  const STORAGE_VERSION = 3;
   const MAX_IMPORT_BYTES = 1024 * 1024;
   const MAX_IMPORT_SITES = 2000;
   const MAX_IMPORT_OVERRIDE_KEYS = 1000;
@@ -974,13 +1227,23 @@
     return { ok: true, overrides, item: next };
   }
 
-  /** The JSON-ready export of saved sites and element overrides (global preferences are not included). */
-  function buildSettingsExport(rawSites, rawOverrides, now) {
+  /**
+   * The JSON-ready export of saved sites, folders and element overrides (global preferences and logs
+   * are not included). `rawSites` are the combined entries (folderId + tags included).
+   */
+  function buildSettingsExport(rawSites, rawOverrides, rawFolders, now) {
+    const folders = normalizeFolders(rawFolders);
+    const folderIds = new Set(folders.map((f) => f.id));
+    const sites = normalizeSites(rawSites).map((site) => ({
+      ...site,
+      folderId: site.folderId && folderIds.has(site.folderId) ? site.folderId : null,
+    }));
     return {
       format: SETTINGS_FORMAT,
       version: SETTINGS_VERSION,
       exportedAt: (now instanceof Date ? now : new Date()).toISOString(),
-      darkSites: normalizeSites(rawSites),
+      folders,
+      darkSites: sites,
       overrides: normalizeOverrides(rawOverrides),
     };
   }
@@ -1004,8 +1267,15 @@
     if (typeof data.version !== "number" || data.version > SETTINGS_VERSION) {
       return { ok: false, error: "This file was made by a newer version of Dark Inverter." };
     }
+    // Version 1 files carry no folders: every site takes folderId: null (normalizeSiteEntry does this
+    // for entries without a folderId, and unknown folder references are cleared below too).
+    const folders = normalizeFolders(data.folders);
+    const folderIds = new Set(folders.map((f) => f.id));
     const rawSites = Array.isArray(data.darkSites) ? data.darkSites.slice(0, MAX_IMPORT_SITES) : [];
-    const darkSites = normalizeSites(rawSites);
+    const darkSites = normalizeSites(rawSites).map((site) => ({
+      ...site,
+      folderId: site.folderId && folderIds.has(site.folderId) ? site.folderId : null,
+    }));
     let skipped = Math.max(0, rawSites.length - darkSites.length);
     if (Array.isArray(data.darkSites)) skipped += Math.max(0, data.darkSites.length - MAX_IMPORT_SITES);
 
@@ -1027,15 +1297,42 @@
         keys++;
       }
     }
-    return { ok: true, darkSites, overrides, skipped };
+    return { ok: true, darkSites, overrides, folders, skipped };
   }
 
   /**
-   * Adds imported sites and overrides that are not saved yet. Existing entries are never changed, so an
-   * import cannot silently rewrite a rule the user tuned. Returns the merged values and counts.
+   * Adds imported sites, folders and overrides that are not saved yet. Existing entries are never
+   * changed, so an import cannot silently rewrite a rule the user tuned and never moves an existing
+   * site to a different folder. Imported folders are matched by name (case-insensitive); a new folder
+   * keeps its imported id when free. Returns the merged combined sites, overrides, folders and counts.
    */
-  function mergeSettingsImport(currentSites, currentOverrides, imported) {
+  function mergeSettingsImport(currentSites, currentOverrides, imported, currentFolders) {
     const sites = normalizeSites(currentSites);
+    const folders = normalizeFolders(currentFolders);
+    const folderByName = new Map(folders.map((f) => [f.name.toLowerCase(), f]));
+    const importedFolders = normalizeFolders(imported && imported.folders);
+    const folderIdMap = new Map();
+    let foldersAdded = 0;
+    for (const folder of importedFolders) {
+      const existing = folderByName.get(folder.name.toLowerCase());
+      if (existing) {
+        folderIdMap.set(folder.id, existing.id);
+        continue;
+      }
+      if (folders.length >= MAX_FOLDERS) continue;
+      let id = folder.id;
+      if (folders.some((f) => f.id === id)) {
+        let n = folders.length + 1;
+        while (folders.some((f) => f.id === `f-${n}`)) n++;
+        id = `f-${n}`;
+      }
+      const created = { id, name: folder.name, order: folders.length };
+      folders.push(created);
+      folderByName.set(folder.name.toLowerCase(), created);
+      folderIdMap.set(folder.id, id);
+      foldersAdded++;
+    }
+
     const known = new Set(sites.map((s) => s.pattern));
     let sitesAdded = 0;
     let sitesExisting = 0;
@@ -1045,7 +1342,10 @@
         continue;
       }
       known.add(site.pattern);
-      sites.push(site);
+      sites.push({
+        ...site,
+        folderId: site.folderId ? folderIdMap.get(site.folderId) || null : null,
+      });
       sitesAdded++;
     }
 
@@ -1069,13 +1369,23 @@
       }
       if (existing.length) overrides[key] = existing;
     }
-    return { darkSites: sites, overrides, sitesAdded, sitesExisting, overridesAdded, overridesExisting };
+    return {
+      darkSites: sites,
+      overrides,
+      folders: normalizeFolders(folders),
+      sitesAdded,
+      sitesExisting,
+      overridesAdded,
+      overridesExisting,
+      foldersAdded,
+    };
   }
 
   return {
     isHttpUrl,
     toAsciiHost,
     splitDeepSelector,
+    isValidOverrideKey,
     isValidOverrideSelector,
     normalizeOverrideItem,
     normalizeOverrides,
@@ -1094,6 +1404,17 @@
     resolveContrastLevel,
     contrastLevelToRatio,
     normalizeExcludes,
+    normalizeFolderId,
+    normalizeFolders,
+    normalizeSiteMeta,
+    splitSiteStorage,
+    combineSiteStorage,
+    rebuildStorage,
+    normalizeHealthRecord,
+    appendHealthRecord,
+    normalizeOverrideStatus,
+    appendUpdateLog,
+    STORAGE_VERSION,
     normalizeSiteEntry,
     normalizeSites,
     matchesSitePattern,
