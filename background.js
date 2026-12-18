@@ -823,11 +823,57 @@ function scheduleSettingsSync(changes) {
   }, wait);
 }
 
+// Writes combined sites back into schema v3: engine rules in `darkSites`, UI metadata in `siteMeta`.
+// `splitSiteStorage` drops changedAt, so restamp changed patterns and keep untouched timestamps.
+async function saveCombinedSites(previousSites, nextSites) {
+  const now = Date.now();
+  const prevMap = new Map(previousSites.map((site) => [site.pattern, site]));
+  const changed = new Set();
+  for (const site of nextSites) {
+    const prev = prevMap.get(site.pattern);
+    if (
+      !prev ||
+      prev.mode !== site.mode ||
+      prev.detect !== site.detect ||
+      prev.contrast !== site.contrast ||
+      JSON.stringify(prev.excludes) !== JSON.stringify(site.excludes)
+    ) {
+      changed.add(site.pattern);
+    }
+  }
+  const withMeta = nextSites.map((site) => {
+    const prev = prevMap.get(site.pattern);
+    const prevChangedAt = prev && Number.isFinite(prev.changedAt) ? prev.changedAt : null;
+    const ownChangedAt = Number.isFinite(site.changedAt) ? site.changedAt : null;
+    return {
+      ...site,
+      changedAt: changed.has(site.pattern) ? now : prevChangedAt ?? ownChangedAt,
+    };
+  });
+  const split = matcher.splitSiteStorage(withMeta);
+  const byPattern = new Map(withMeta.map((site) => [site.pattern, site]));
+  const meta = {};
+  for (const [pattern, m] of Object.entries(split.siteMeta)) {
+    const src = byPattern.get(pattern);
+    meta[pattern] = {
+      tags: m.tags,
+      folderId: m.folderId,
+      changedAt: src && Number.isFinite(src.changedAt) ? Math.floor(src.changedAt) : null,
+    };
+  }
+  await chrome.storage.local.set({
+    darkSites: split.darkSites,
+    siteMeta: meta,
+    storageVersion: matcher.STORAGE_VERSION,
+  });
+}
+
 async function toggleDarkForTab(tab) {
   if (!tab?.url || !matcher.isHttpUrl(tab.url)) return;
-  const { darkSites = [] } = await chrome.storage.local.get("darkSites");
-  const updated = matcher.toggleSiteForUrl(darkSites, tab.url);
-  await chrome.storage.local.set({ darkSites: updated });
+  const stored = await chrome.storage.local.get(["darkSites", "siteMeta"]);
+  const previous = matcher.combineSiteStorage(stored.darkSites, stored.siteMeta);
+  const updated = matcher.toggleSiteForUrl(previous, tab.url);
+  await saveCombinedSites(previous, updated);
 }
 
 let overrideWriteQueue = Promise.resolve();
@@ -991,15 +1037,22 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
       s.pattern, s.mode, s.detect, s.contrast, s.excludes,
     ]));
     // Folder/tag edits live in siteMeta now, but guard here too: a write that leaves the rules
-    // identical must not re-register content scripts or broadcast a sync to every tab.
+    // identical must not re-register content scripts or broadcast a sync to content scripts.
     if (rulesKey(prev) === rulesKey(next)) {
       delete changes.darkSites;
-      if (Object.keys(changes).length === 0) return;
     } else {
       await queueSyncContentScripts();
     }
   }
-  scheduleSettingsSync(changes);
+  if (
+    changes.darkSites ||
+    changes.overrides ||
+    changes.contrastLevel ||
+    changes.smartIcons ||
+    changes.agentBridgeEnabled
+  ) {
+    scheduleSettingsSync(changes);
+  }
 });
 
 chrome.commands.onCommand.addListener(async (command) => {
@@ -1041,6 +1094,35 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
     sendResponse({ ok: true });
     return false;
+  }
+
+  if (msg?.type === "health-clear") {
+    if (sender.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, error: "Invalid extension sender." });
+      return false;
+    }
+    // Clear after any in-flight health/status writes so a late append cannot resurrect a record,
+    // and keep "applied" snapshots while dropping missing selectors so override chips stay useful.
+    const afterStatus = overrideStatusQueue;
+    const task = afterStatus
+      .then(() => healthWriteQueue)
+      .then(async () => {
+        const { overrideStatus } = await chrome.storage.local.get("overrideStatus");
+        const norm = matcher.normalizeOverrideStatus(overrideStatus);
+        const nextStatus = {};
+        for (const [key, entry] of Object.entries(norm)) {
+          if (entry.matched.length) nextStatus[key] = { ...entry, missing: [] };
+        }
+        await chrome.storage.local.set({ healthLog: [], overrideStatus: nextStatus });
+        return { ok: true };
+      });
+    healthWriteQueue = task.then(() => undefined, () => undefined);
+    overrideStatusQueue = healthWriteQueue;
+    task.then(
+      (result) => sendResponse(result),
+      (err) => sendResponse({ ok: false, error: err?.message || "Failed to clear the log." })
+    );
+    return true;
   }
 
   if (msg?.type === "override-status") {

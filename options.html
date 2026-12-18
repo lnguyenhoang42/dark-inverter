@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" href="icons/icon32.png">
 <title>Dark Inverter Options</title>
 <style>
   /* Shared design tokens. Keep these roles in the same order and with the same
@@ -127,13 +128,8 @@
   .logo {
     width: 26px;
     height: 26px;
-    border-radius: 6px;
-    background: var(--accent-fill);
-    color: var(--on-accent);
-    font-weight: 700;
-    font-size: 14px;
-    display: grid;
-    place-items: center;
+    display: block;
+    object-fit: contain;
     flex-shrink: 0;
   }
   .masthead .ver { font-size: 12px; color: var(--muted); margin-left: -6px; }
@@ -176,6 +172,7 @@
     white-space: nowrap;
   }
   .btn-primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
+  .btn-primary.btn-sm, .btn-secondary.btn-sm { padding: 4px 9px; font-size: 12px; }
   .btn-secondary {
     background: transparent;
     color: var(--fg);
@@ -300,10 +297,18 @@
   /* Active rail item uses body text (9.2:1+ on the tint) rather than accent. */
   .rail-item[aria-current="true"] { background: var(--rail-active); font-weight: 600; color: var(--fg); }
   .rail-item[aria-current="true"] .count { color: var(--fg); }
+  .rail-item.drop-target {
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 2px var(--accent);
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .rail-item.drop-target .count { color: var(--fg); }
   .rail-sep { height: 1px; background: var(--border-subtle); margin: 10px 8px; }
   .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
   .dot.warn { background: var(--warn); }
   .dot.ok { background: var(--ok); }
+  .dot.accent { background: var(--accent); }
   .dot.idle { background: var(--muted); }
   .dot-lg { width: 9px; height: 9px; }
   /* Never colour alone: a problem always carries a count and a word. */
@@ -338,10 +343,12 @@
   .view-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
   .view-head .sub { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
   .view-head .grow { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .search-input { width: 190px; }
+  .view-head .search-input { flex: 0 1 auto; width: clamp(220px, 30vw, 340px); min-width: 0; }
+  .layout-seg { flex: 0 0 auto; }
   .folder-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
   .folder-rename-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 1 1 240px; max-width: 420px; }
   .folder-rename-form input { flex: 1 1 140px; min-width: 0; }
+  .folder-rename-form .error-msg { flex-basis: 100%; margin: 0; }
   .when { font-size: 11.5px; color: var(--muted); white-space: nowrap; padding-top: 2px; }
 
 
@@ -388,6 +395,7 @@
     overflow: hidden;
   }
   .card[data-editing="true"] { padding: 12px; }
+  .card.dragging { opacity: 0.55; }
   .site {
     display: flex;
     align-items: center;
@@ -398,6 +406,22 @@
   }
   .site-main { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
   .site-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .drag-handle {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 18px;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1;
+    letter-spacing: -1px;
+    cursor: grab;
+    user-select: none;
+  }
+  .card:hover .drag-handle { color: var(--fg); }
+  .card.dragging .drag-handle { cursor: grabbing; }
   .site-pattern { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
   .tag-list { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
   .mode-badge {
@@ -450,6 +474,31 @@
   .disc .chev { font-size: 9px; }
   .disc .quick { margin-left: auto; font-size: 11px; }
   .disc .quick.warn { color: var(--warn); font-weight: 600; }
+  .disc-inline {
+    width: auto;
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-size: 11px;
+    background: var(--input-bg);
+    gap: 4px;
+  }
+  .disc-inline:hover { background: var(--hover); }
+  .disc-inline .quick { margin-left: 0; }
+  /* Compact list: one row per site, with overrides kept behind an inline pill. */
+  #siteList.layout-list .card { margin-bottom: 6px; }
+  #siteList.layout-list .site { padding: 7px 10px; gap: 8px; }
+  #siteList.layout-list .site-main {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+  #siteList.layout-list .site-top { flex: 1 1 auto; flex-wrap: wrap; gap: 6px; }
+  #siteList.layout-list .site-pattern { font-size: 12.5px; }
+  #siteList.layout-list .tag-list:empty { display: none; }
+  #siteList.layout-list .actions { gap: 2px; }
+  #siteList.layout-list .override-action { padding: 2px 5px; font-size: 11.5px; }
   .nested { padding: 2px 12px 10px; background: var(--bg); border-top: 1px solid var(--border-subtle); }
   .nested-origin {
     display: flex;
@@ -481,6 +530,16 @@
     cursor: pointer;
     min-width: 0;
   }
+  button.override-selector {
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 2px 4px;
+    text-align: left;
+    color: var(--fg);
+  }
+  button.override-selector:hover { background: var(--hover); border-color: var(--border-subtle); }
+  button.override-selector:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .override-edit { flex: 1 1 12rem; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .override-edit .error-msg { margin: 0; }
   .override-action { width: auto; padding: 3px 6px; font-size: 12px; }
@@ -502,6 +561,8 @@
   .unmatched-block { margin-top: 16px; }
   .unmatched-block h3 { margin-top: 0; }
   .site-edit-form { width: 100%; display: flex; flex-direction: column; gap: 8px; }
+  /* In a column flex form, flex-basis becomes height: keep excludes a normal single-line field. */
+  .site-edit-form .input-excludes { flex: 0 0 auto; width: 100%; align-self: stretch; }
   .edit-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
   .edit-buttons { display: flex; gap: 6px; }
   .detect-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--muted); }
@@ -634,17 +695,21 @@
   .ulog .what { flex: 1; overflow-wrap: anywhere; }
   .sub-h { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
   .note-soft { font-size: 11.5px; color: var(--muted); margin: 10px 0 0; }
+  .note-soft.error { color: var(--danger); }
   .upd-list-wrap { margin-top: 14px; }
   .upd-up-to-date { padding: 14px; border: 1px solid var(--border-subtle); border-radius: 8px; font-size: 13px; color: var(--muted); }
   .upd-up-to-date strong { color: var(--fg); }
 
+  .mobile-only { display: none; }
   @media (max-width: 720px) {
     .shell { flex-direction: column; gap: 0; }
     .rail { display: none; }
     .mobile-rail { display: block; }
+    .mobile-only { display: inline-flex; align-items: center; }
+    .shell.rail-open .rail { display: block; width: 100%; margin-bottom: 12px; }
     .main { width: 100%; }
     .view-head .grow { margin-left: 0; width: 100%; }
-    .search-input { width: 100%; }
+    .view-head .search-input { flex: 1 1 100%; width: 100%; }
   }
   @media (max-width: 420px) {
     body { padding: 0 12px 32px; }
@@ -677,13 +742,14 @@
     }
     .card, .panel, .avail, .problem, .rail { border: 1px solid CanvasText; }
     .pill-count, .flag, .state { border: 1px solid CanvasText; }
+    .rail-item.drop-target { outline: 2px solid Highlight; outline-offset: -2px; box-shadow: none; }
   }
 </style>
 </head>
 
 <body>
 <header class="masthead">
-  <div class="logo" aria-hidden="true">D</div>
+  <img class="logo" src="icons/icon128.png" alt="" aria-hidden="true" width="26" height="26">
   <h1>Dark Inverter</h1>
   <span class="ver" id="versionLabel">v2.3.0</span>
   <nav class="views" role="tablist" aria-label="Options views">
@@ -703,22 +769,22 @@
     </div>
     <div class="shell">
       <aside class="rail" aria-label="Library folders and filters">
-        <div id="folderRail"></div>
+        <div id="railPrimary"></div>
         <div class="rail-head">
           <span>Folders</span>
           <button type="button" class="rail-add" id="newFolderBtn" aria-label="New folder" title="New folder">+</button>
         </div>
-        <div id="folderList"></div>
+        <div id="railFolders"></div>
         <form id="newFolderForm" class="rail-new-folder" hidden novalidate>
-          <input id="newFolderName" type="text" placeholder="Folder name" aria-label="New folder name" maxlength="40">
+          <input id="newFolderName" type="text" placeholder="Folder name" aria-label="New folder name" maxlength="60">
           <div class="form-actions">
             <button type="submit" class="btn-primary btn-sm">Create</button>
-            <button type="button" class="btn-secondary btn-sm" id="cancelNewFolder">Cancel</button>
+            <button type="button" class="btn-secondary btn-sm" id="cancelFolderBtn">Cancel</button>
           </div>
           <p id="newFolderError" class="error-msg" role="alert" hidden></p>
         </form>
         <div class="rail-sep"></div>
-        <div id="railUnmatchedWrap"></div>
+        <div id="railOverrides"></div>
         <div class="rail-legend">
           <span class="dot ok"></span> no problems
           <span class="gap"></span>
@@ -728,21 +794,27 @@
 
       <div class="main">
         <div class="view-head">
-          <div>
+          <div id="libraryHeadWrap">
             <h2 id="libraryTitle" tabindex="-1">All sites</h2>
             <div class="sub" id="librarySub"></div>
           </div>
           <form id="folderRenameForm" class="folder-rename-form" hidden novalidate>
-            <input id="folderRenameInput" type="text" aria-label="Folder name" maxlength="40">
+            <input id="folderRenameInput" type="text" aria-label="Folder name" maxlength="60">
             <button type="submit" class="btn-primary btn-sm">Save</button>
             <button type="button" class="btn-secondary btn-sm" id="cancelFolderRename">Cancel</button>
+            <p id="folderRenameError" class="error-msg" role="alert" hidden></p>
           </form>
           <div class="grow">
+            <button type="button" id="newFolderMobileBtn" class="btn-secondary mobile-only" aria-label="New folder">New folder</button>
             <input id="siteSearch" class="search-input" type="search" placeholder="Search sites…" aria-label="Search sites">
+            <div class="seg layout-seg" role="group" aria-label="Site layout">
+              <button type="button" id="layoutList" data-layout="list" aria-pressed="true" title="Compact list">List</button>
+              <button type="button" id="layoutCards" data-layout="cards" aria-pressed="false" title="Cards with room for tags">Cards</button>
+            </div>
             <div id="folderActions" class="folder-actions" hidden>
               <button type="button" id="renameFolderBtn" class="btn-secondary">Rename folder</button>
-              <button type="button" id="folderUpBtn" class="btn-secondary" aria-label="Move folder up" title="Move folder up">↑</button>
-              <button type="button" id="folderDownBtn" class="btn-secondary" aria-label="Move folder down" title="Move folder down">↓</button>
+              <button type="button" id="moveFolderUpBtn" class="btn-secondary" aria-label="Move folder up" title="Move folder up">↑</button>
+              <button type="button" id="moveFolderDownBtn" class="btn-secondary" aria-label="Move folder down" title="Move folder down">↓</button>
               <button type="button" id="deleteFolderBtn" class="btn-danger">Delete folder</button>
             </div>
           </div>
@@ -772,10 +844,9 @@
         <div id="tagFilter" class="tag-filter" role="group" aria-label="Filter saved sites by tag" hidden></div>
         <div id="siteList"></div>
         <button id="clearAll" class="clear-all" type="button" hidden>Clear all sites</button>
-        <div id="unmatchedOverrides" class="unmatched-block" hidden></div>
 
-        <div class="override-manual">
-          <details id="manualOverrideDetails">
+        <div id="overrideManual" class="override-manual">
+          <details>
             <summary>Add an element override by hand</summary>
             <form id="addOverrideForm" class="add-form" novalidate>
               <div class="form-row">
@@ -851,6 +922,7 @@
           </div>
         </div>
       </div>
+      <p id="settingsStatus" class="status-msg" role="status" aria-live="polite" hidden></p>
     </div>
   </section>
 
@@ -869,13 +941,14 @@
         </div>
       </div>
     </div>
+    <p id="problemsStatus" class="status-msg" role="status" aria-live="polite" hidden></p>
     <div id="problemList"></div>
     <div class="logbar">
-      <span id="problemsLogInfo"></span>
+      <span id="problemLogInfo"></span>
       <span class="grow">
-        <button type="button" id="downloadProblemsBtn" class="btn-secondary">Download .json</button>
-        <button type="button" id="copyProblemsBtn" class="btn-secondary">Copy all</button>
-        <button type="button" id="clearProblemsBtn" class="btn-ghost">Clear log</button>
+        <button type="button" id="downloadHealthBtn" class="btn-secondary">Download .json</button>
+        <button type="button" id="copyHealthBtn" class="btn-secondary">Copy all</button>
+        <button type="button" id="clearHealthBtn" class="btn-ghost">Clear log</button>
       </span>
     </div>
   </section>
@@ -885,7 +958,10 @@
     <div class="upd-grid">
       <div class="upd-col">
         <div class="view-head upd-view-head">
-          <div><h2>Updates</h2><div class="sub" id="updatesCurrent"></div></div>
+          <div>
+            <h2 id="updatesHeading" tabindex="-1">Updates</h2>
+            <div class="sub" id="updatesSub"></div>
+          </div>
         </div>
         <div class="panel">
           <div class="opt-row">
@@ -903,7 +979,7 @@
               <div class="desc">A quiet background check. A dot appears on the toolbar icon when a newer version is found.</div>
             </div>
             <div class="control">
-              <button type="button" id="updateAutoToggle" class="toggle" role="switch" aria-checked="false" aria-labelledby="autoUpdateLabel"></button>
+              <button type="button" id="autoUpdateToggle" class="toggle" role="switch" aria-checked="false" aria-labelledby="autoUpdateLabel"></button>
             </div>
           </div>
           <div class="opt-row">
@@ -912,13 +988,13 @@
               <div class="desc">Daily is enough; releases are not frequent.</div>
             </div>
             <div class="control">
-              <select id="updateIntervalSelect" aria-labelledby="updateIntervalLabel">
+              <select id="updateInterval" aria-labelledby="updateIntervalLabel">
                 <option value="24">Daily</option>
                 <option value="168">Weekly</option>
               </select>
             </div>
           </div>
-          <p id="updateLastChecked" class="note-soft" role="status" aria-live="polite"></p>
+          <p id="updateStatus" class="note-soft" role="status" aria-live="polite"></p>
         </div>
         <div class="panel upd-list-wrap">
           <p class="sub-h">Update log</p>
@@ -926,7 +1002,7 @@
           <p id="updateLogEmpty" class="empty" hidden>No checks yet.</p>
         </div>
       </div>
-      <div class="upd-col" id="updateAvailableCol"></div>
+      <div class="upd-col" id="updateAvailable"></div>
     </div>
   </section>
 </main>

@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" type="image/png" href="icons/icon32.png">
 <title>Dark Inverter</title>
 <style>
   /* Shared design tokens. Keep these roles in the same order and with the same
@@ -19,6 +20,10 @@
     --knob: #fff;
     --on-accent: #fff;
     --hover: rgba(0, 0, 0, 0.06);
+    /* Roles popup status lines need (shared with options.html). */
+    --accent-soft: rgba(47, 111, 171, 0.14);
+    --warn: #7a4f00;
+    --warn-soft: rgba(122, 79, 0, 0.12);
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -29,9 +34,13 @@
       --accent: #6aa9e0;
       --track-off: #7a7a7a;
       --hover: rgba(255, 255, 255, 0.1);
+      --accent-soft: rgba(106, 169, 224, 0.18);
+      --warn: #e0a94f;
+      --warn-soft: rgba(224, 169, 79, 0.14);
     }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
     width: 210px;
     margin: 0;
@@ -222,6 +231,51 @@
     overflow-wrap: anywhere;
     line-height: 1.4;
   }
+  .status-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .status-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid var(--warn);
+    border-radius: 6px;
+    background: var(--warn-soft);
+    color: var(--fg);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.35;
+    text-align: left;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .status-line::before {
+    content: "";
+    flex: 0 0 auto;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--status-dot, var(--warn));
+  }
+  .status-line.status-warn {
+    --status-dot: var(--warn);
+    border-color: var(--warn);
+    background: var(--warn-soft);
+  }
+  .status-line.status-update {
+    --status-dot: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .status-line:hover { border-color: var(--fg); }
+  .status-line:active { border-color: var(--fg); background: var(--surface); }
+
   #pick {
     width: 100%;
     font-size: 12px;
@@ -263,7 +317,7 @@
     outline-offset: 2px;
   }
   @media (prefers-reduced-motion: reduce) {
-    .toggle, .toggle::after, .mode-btn { transition: none; }
+    .toggle, .toggle::after, .mode-btn, .status-line { transition: none; }
   }
   /* Forced colors (Windows High Contrast) replace author backgrounds with system colors, which made the
      switch track, its knob and the selected segment the same color as the page. Redraw them with system
@@ -274,6 +328,10 @@
     .toggle::after { top: 1px; left: 1px; background: ButtonText; }
     .toggle.on { background: Highlight; border-color: Highlight; }
     .toggle.on::after { background: HighlightText; }
+    .status-line,
+    .status-line.status-warn,
+    .status-line.status-update { border: 1px solid ButtonText; }
+    .status-line::before { forced-color-adjust: none; background: ButtonText; }
     .mode-group, #pick, #diag { border: 1px solid ButtonText; }
     .mode-btn[aria-pressed="true"] {
       forced-color-adjust: none;
@@ -359,6 +417,10 @@
   </div>
 
   <div id="ruleInfo" class="rule-info" hidden></div>
+  <div id="statusLines" class="status-lines" hidden>
+    <button id="problemsLine" class="status-line status-warn" type="button" hidden></button>
+    <button id="updateLine" class="status-line status-update" type="button" hidden></button>
+  </div>
   <button id="pick" type="button">Pick element</button>
   <button id="diag" type="button" title="Copy a report of this page's settings, engine state and picked/overridden elements, for an issue or an AI chat">Copy diagnostic log</button>
   <button id="manage" type="button">Manage sites</button>

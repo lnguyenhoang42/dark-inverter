@@ -1385,6 +1385,7 @@
     isHttpUrl,
     toAsciiHost,
     splitDeepSelector,
+    isValidOverrideKey,
     isValidOverrideSelector,
     normalizeOverrideItem,
     normalizeOverrides,

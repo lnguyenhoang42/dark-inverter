@@ -23,6 +23,9 @@
   const manageBtn = document.getElementById("manage");
   const diagBtn = document.getElementById("diag");
   const ruleInfoEl = document.getElementById("ruleInfo");
+  const statusLinesEl = document.getElementById("statusLines");
+  const problemsLineBtn = document.getElementById("problemsLine");
+  const updateLineBtn = document.getElementById("updateLine");
   const previewRatioEl = document.getElementById("previewRatio");
   const previewBodyEl = document.getElementById("previewBody");
   const previewBaseEl = document.getElementById("previewBase");
@@ -40,6 +43,7 @@
   const PREVIEW_DARK_TEXT = { r: 90, g: 90, b: 90, a: 1 };
   const PREVIEW_LIGHT_TEXT = { r: 140, g: 140, b: 140, a: 1 };
   const PREVIEW_LABEL_TEXT = { r: 128, g: 128, b: 128, a: 1 };
+  const HEALTH_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
   let selectedMode = "dynamic";
   let refreshSeq = 0;
@@ -129,10 +133,245 @@
     return tab;
   }
 
+  async function openOptionsAt(view) {
+    const hash = view === "library" ? "" : `#${view}`;
+    let opened = false;
+    try {
+      await chrome.tabs.create({ url: chrome.runtime.getURL(`options.html${hash}`) });
+      opened = true;
+    } catch {
+      try {
+        await chrome.runtime.openOptionsPage();
+        opened = true;
+      } catch {
+        opened = false;
+      }
+    }
+    if (opened) window.close();
+  }
+
+  // Storage schema v3: engine rules live in `darkSites`, folder/tag metadata in `siteMeta`.
+  async function loadCombinedSites() {
+    const stored = await chrome.storage.local.get(["darkSites", "siteMeta", "storageVersion"]);
+    const source =
+      stored.storageVersion === matcher.STORAGE_VERSION
+        ? stored
+        : matcher.rebuildStorage(stored) || stored;
+    return matcher.combineSiteStorage(source.darkSites, source.siteMeta);
+  }
+
+  async function saveCombinedSites(previousSites, nextSites) {
+    const now = Date.now();
+    const prevMap = new Map(previousSites.map((site) => [site.pattern, site]));
+    const changed = new Set();
+    for (const site of nextSites) {
+      const prev = prevMap.get(site.pattern);
+      if (
+        !prev ||
+        prev.mode !== site.mode ||
+        prev.detect !== site.detect ||
+        prev.contrast !== site.contrast ||
+        JSON.stringify(prev.excludes) !== JSON.stringify(site.excludes)
+      ) {
+        changed.add(site.pattern);
+      }
+    }
+    const withMeta = nextSites.map((site) => {
+      const prev = prevMap.get(site.pattern);
+      const prevChangedAt = prev && Number.isFinite(prev.changedAt) ? prev.changedAt : null;
+      const ownChangedAt = Number.isFinite(site.changedAt) ? site.changedAt : null;
+      return {
+        ...site,
+        changedAt: changed.has(site.pattern) ? now : prevChangedAt ?? ownChangedAt,
+      };
+    });
+    const split = matcher.splitSiteStorage(withMeta);
+    const byPattern = new Map(withMeta.map((site) => [site.pattern, site]));
+    const meta = {};
+    for (const [pattern, m] of Object.entries(split.siteMeta)) {
+      const src = byPattern.get(pattern);
+      meta[pattern] = {
+        tags: m.tags,
+        folderId: m.folderId,
+        changedAt: src && Number.isFinite(src.changedAt) ? Math.floor(src.changedAt) : null,
+      };
+    }
+    await chrome.storage.local.set({
+      darkSites: split.darkSites,
+      siteMeta: meta,
+      storageVersion: matcher.STORAGE_VERSION,
+    });
+  }
+
+  async function updateSites(mutator) {
+    const previous = await loadCombinedSites();
+    const next = mutator(previous);
+    await saveCombinedSites(previous, next);
+    return next;
+  }
+
+  // Compact mirror of Options' attention count: fresh health errors/warnings plus override selectors
+  // that stopped matching, deduplicated the same way as Options' Problems view.
+  function patternProbeUrl(pattern) {
+    const raw = String(pattern || "").trim();
+    if (!raw) return "";
+    try {
+      const candidate = /^https?:\/\//i.test(raw)
+        ? raw
+        : `https://${raw.replace(/^\*\./, "")}`;
+      return new URL(candidate).href;
+    } catch {
+      return "";
+    }
+  }
+
+  function stripWww(href) {
+    try {
+      const u = new URL(href);
+      if (u.hostname.startsWith("www.")) {
+        u.hostname = u.hostname.slice(4);
+        return u.href;
+      }
+      return u.href;
+    } catch {
+      return href;
+    }
+  }
+
+  function patternMatchesUrl(pattern, url) {
+    if (!pattern || !url) return false;
+    try {
+      return matcher.matchesSitePattern(pattern, url);
+    } catch {
+      return false;
+    }
+  }
+
+  function keysOverlap(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const ua = patternProbeUrl(a);
+    const ub = patternProbeUrl(b);
+    if (!ua || !ub) return false;
+    if (patternMatchesUrl(a, ub) || patternMatchesUrl(b, ua)) return true;
+    const wa = stripWww(ua);
+    const wb = stripWww(ub);
+    return patternMatchesUrl(a, wb) || patternMatchesUrl(b, wa);
+  }
+
+  function overrideOriginHost(origin) {
+    try {
+      const raw = String(origin || "");
+      return new URL(raw.startsWith("http") ? raw : `https://${raw}`).hostname.replace(/^www\./, "");
+    } catch {
+      return String(origin || "");
+    }
+  }
+
+  function countAttentionProblems(stored) {
+    const now = Date.now();
+    const healthLog = Array.isArray(stored.healthLog) ? stored.healthLog : [];
+    const overrideStatus = matcher.normalizeOverrideStatus(stored.overrideStatus);
+    const overrides = matcher.normalizeOverrides(stored.overrides);
+    let count = 0;
+    const healthMissing = new Set();
+    const healthRecords = [];
+    for (const raw of healthLog) {
+      const rec = matcher.normalizeHealthRecord(raw, now);
+      if (!rec || now - rec.at > HEALTH_MAX_AGE_MS) continue;
+      healthRecords.push(rec);
+      if (rec.code === "override-not-found" && rec.selector) {
+        healthMissing.add(`${rec.origin || ""}|${rec.selector}`);
+      }
+      if (rec.level !== "info") count++;
+    }
+    for (const [statusKey, entry] of Object.entries(overrideStatus)) {
+      if (!entry || !Array.isArray(entry.missing) || !entry.missing.length) continue;
+      for (const selector of entry.missing) {
+        if (!selector) continue;
+        const keys = [];
+        for (const [key, list] of Object.entries(overrides)) {
+          if (!Array.isArray(list)) continue;
+          const present = list.some((item) => item && item.selector === selector && item.enabled !== false);
+          if (!present) continue;
+          if (key === statusKey || keysOverlap(key, statusKey)) keys.push(key);
+        }
+        if (!keys.length) continue;
+        const origin = /^https?:\/\//i.test(statusKey) ? statusKey : keys[0] || statusKey;
+        const dedupe = `${origin}|${selector}`;
+        if (healthMissing.has(dedupe)) continue;
+        const originHost = overrideOriginHost(origin);
+        const dupHealth = healthRecords.some((r) => {
+          if (!r || r.code !== "override-not-found" || r.selector !== selector) return false;
+          if (r.origin === origin) return true;
+          try {
+            return overrideOriginHost(r.origin) === originHost;
+          } catch {
+            return false;
+          }
+        });
+        if (dupHealth) continue;
+        healthMissing.add(dedupe);
+        count++;
+      }
+    }
+    return count;
+  }
+
+  function getAvailableUpdateVersion(stored) {
+    if (typeof stored.updateAvailableVersion === "string" && stored.updateAvailableVersion) {
+      return stored.updateAvailableVersion;
+    }
+    const cache = stored.updateCache;
+    if (cache && cache.ok && cache.newer && cache.latest && typeof cache.latest.version === "string") {
+      return cache.latest.version;
+    }
+    return "";
+  }
+
+  function renderStatusLines(stored) {
+    const version = getAvailableUpdateVersion(stored);
+    const problems = countAttentionProblems(stored);
+    const prefs = stored.updatePrefs && typeof stored.updatePrefs === "object" ? stored.updatePrefs : null;
+    if (version) {
+      const text = `Update v${version} available`;
+      updateLineBtn.textContent = text;
+      updateLineBtn.title = prefs && prefs.auto ? "Automatic update checks are on" : "Automatic update checks are off";
+      updateLineBtn.setAttribute("aria-label", `${text}. Open Updates in Options.`);
+      updateLineBtn.hidden = false;
+    } else {
+      updateLineBtn.textContent = "";
+      updateLineBtn.removeAttribute("aria-label");
+      updateLineBtn.removeAttribute("title");
+      updateLineBtn.hidden = true;
+    }
+    if (problems > 0) {
+      const text = `${problems} ${problems === 1 ? "problem needs" : "problems need"} attention`;
+      problemsLineBtn.textContent = text;
+      problemsLineBtn.setAttribute("aria-label", `${text}. Open Problems in Options.`);
+      problemsLineBtn.hidden = false;
+    } else {
+      problemsLineBtn.textContent = "";
+      problemsLineBtn.removeAttribute("aria-label");
+      problemsLineBtn.hidden = true;
+    }
+    statusLinesEl.hidden = problems === 0 && !version;
+  }
+
   async function refreshState() {
     const seq = ++refreshSeq;
-    const stored = await chrome.storage.local.get(["darkSites", "contrastLevel"]);
+    const stored = await chrome.storage.local.get([
+      "darkSites",
+      "contrastLevel",
+      "updateCache",
+      "updateAvailableVersion",
+      "overrideStatus",
+      "overrides",
+      "healthLog",
+      "updatePrefs",
+    ]);
     if (seq !== refreshSeq) return;
+    renderStatusLines(stored);
     const darkSites = stored.darkSites || [];
     const globalContrast = matcher.resolveContrastLevel(stored);
 
@@ -217,10 +456,7 @@
   toggleBtn.addEventListener("click", async () => {
     const tab = await getActiveTab();
     if (!tab?.url || !matcher.isHttpUrl(tab.url)) return;
-
-    const { darkSites = [] } = await chrome.storage.local.get("darkSites");
-    const updated = matcher.toggleSiteForUrl(darkSites, tab.url, selectedMode);
-    await chrome.storage.local.set({ darkSites: updated });
+    await updateSites((sites) => matcher.toggleSiteForUrl(sites, tab.url, selectedMode));
     await refreshState();
     scheduleRefresh(300);
   });
@@ -229,9 +465,7 @@
     setModeVisual(mode);
     const tab = await getActiveTab();
     if (!tab?.url || !matcher.isHttpUrl(tab.url)) return;
-    const { darkSites = [] } = await chrome.storage.local.get("darkSites");
-    const updated = matcher.setSiteModeForUrl(darkSites, tab.url, mode);
-    await chrome.storage.local.set({ darkSites: updated });
+    await updateSites((sites) => matcher.setSiteModeForUrl(sites, tab.url, mode));
     await refreshState();
     scheduleRefresh(300);
   }
@@ -243,13 +477,12 @@
   detectBtn.addEventListener("click", async () => {
     const tab = await getActiveTab();
     if (!tab?.url || !matcher.isHttpUrl(tab.url)) return;
-    const { darkSites = [] } = await chrome.storage.local.get("darkSites");
-    const settings = matcher.resolveSiteSettings(darkSites, tab.url);
+    const previous = await loadCombinedSites();
+    const settings = matcher.resolveSiteSettings(previous, tab.url);
     if (!settings) return;
     const nextDetect = !settings.detect;
     setSwitchVisual(detectBtn, nextDetect);
-    const updated = matcher.setSiteDetectForUrl(darkSites, tab.url, nextDetect);
-    await chrome.storage.local.set({ darkSites: updated });
+    await saveCombinedSites(previous, matcher.setSiteDetectForUrl(previous, tab.url, nextDetect));
     // Give the tab a moment to re-apply before reading its state
     scheduleRefresh(300);
   });
@@ -257,9 +490,7 @@
   async function saveContrastChoice(level) {
     const tab = await getActiveTab();
     if (activeSiteMatched && tab?.url && matcher.isHttpUrl(tab.url)) {
-      const { darkSites = [] } = await chrome.storage.local.get("darkSites");
-      const updated = matcher.setSiteContrastForUrl(darkSites, tab.url, level);
-      await chrome.storage.local.set({ darkSites: updated });
+      await updateSites((sites) => matcher.setSiteContrastForUrl(sites, tab.url, level));
       return;
     }
     const nextGlobal = level === null ? "AAA" : level;
@@ -715,13 +946,30 @@
     }
   });
 
+  problemsLineBtn.addEventListener("click", () => {
+    openOptionsAt("problems");
+  });
+
+  updateLineBtn.addEventListener("click", () => {
+    openOptionsAt("updates");
+  });
+
   manageBtn.addEventListener("click", async () => {
     await chrome.runtime.openOptionsPage();
   });
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
-    if (changes.darkSites || changes.contrastLevel || changes.overrides) {
+    if (
+      changes.darkSites ||
+      changes.contrastLevel ||
+      changes.overrides ||
+      changes.overrideStatus ||
+      changes.healthLog ||
+      changes.updateCache ||
+      changes.updateAvailableVersion ||
+      changes.updatePrefs
+    ) {
       scheduleRefresh(150);
     }
   });
