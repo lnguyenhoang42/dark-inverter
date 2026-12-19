@@ -150,11 +150,21 @@
     }
   }
 
-  function createDynamicEngine({ doc, win, colorEngine, domProcessor, getComputedStyleFn, fetchCss }) {
+  function createDynamicEngine({
+    doc,
+    win,
+    colorEngine,
+    domProcessor,
+    getComputedStyleFn,
+    themeExternalCss,
+    removeExternalCss,
+  }) {
     const d = doc || document;
     const w = win || (typeof window !== "undefined" ? window : null);
     const getCS = getComputedStyleFn || ((el) => getComputedStyle(el));
-    const fetchExternalCss = fetchCss || (async () => ({ ok: false }));
+    const themeCrossOriginCss = typeof themeExternalCss === "function" ? themeExternalCss : async () => ({ ok: false });
+    const removeCrossOriginCss = typeof removeExternalCss === "function" ? removeExternalCss : async () => false;
+    let injectedCssChain = Promise.resolve();
 
     let active = false;
     // "dark" | "light" | "skip" (page already has the wanted theme: leave it untouched)
@@ -386,12 +396,41 @@
       baseStyleEl.textContent = buildBaseDynamicCSS(targetTheme);
     }
 
+    // Cross-origin stylesheets are fetched, transformed, and injected inside background.js
+    // (origin: "USER"). The content script holds only an opaque handle — never raw cross-origin
+    // CSS text, and it can never submit arbitrary CSS to insertCSS.
+    function queueRemoveExternalCss(handle) {
+      if (!handle) return Promise.resolve();
+      injectedCssChain = injectedCssChain.then(() => removeCrossOriginCss(handle)).catch(() => {});
+      return injectedCssChain;
+    }
+
+    function upsertInjectedHandle(sourceNode, nextHandle) {
+      const existing = processedSources.get(sourceNode) || {};
+      if (existing.styleEl) {
+        existing.styleEl.remove();
+        injectedShadowStyles.delete(existing.styleEl);
+        existing.styleEl = null;
+      }
+      const prevHandle = existing.injectedHandle || "";
+      if (prevHandle && prevHandle !== nextHandle) {
+        queueRemoveExternalCss(prevHandle);
+      }
+      if (nextHandle) existing.injectedHandle = nextHandle;
+      else delete existing.injectedHandle;
+      processedSources.set(sourceNode, existing);
+    }
+
     /**
      * Inserts each rewritten <style> immediately after its source element so CSS cascade order
      * between site stylesheets (e.g. Sheet B setting background: transparent after Sheet A) is preserved.
      */
     function upsertTransformedStyle(sourceNode, transformedCss, fallbackContainer, isShadow) {
       const existing = processedSources.get(sourceNode) || {};
+      if (existing.injectedHandle) {
+        queueRemoveExternalCss(existing.injectedHandle);
+        delete existing.injectedHandle;
+      }
       if (!transformedCss) {
         if (existing.styleEl) {
           existing.styleEl.remove();
@@ -499,6 +538,10 @@
         if (entry && entry.styleEl) {
           entry.styleEl.remove();
           injectedShadowStyles.delete(entry.styleEl);
+        }
+        if (entry && entry.injectedHandle) {
+          queueRemoveExternalCss(entry.injectedHandle);
+          delete entry.injectedHandle;
         }
         processedSources.delete(src);
       }
@@ -708,19 +751,36 @@
             );
           }
         } else if (access.state === "cross-origin" && /^https?:\/\//i.test(href)) {
+          if (isShadow) {
+            // No script injection surface inside shadow roots; leaving the page's own cross-origin
+            // stylesheet untouched is safer than placing its fetched text in the shadow DOM.
+            prev.href = href;
+            prev.loaded = false;
+            prev.inFlightHref = null;
+            prev.failed = "Cross-origin stylesheet in a shadow root is not proxied.";
+            processedSources.set(link, prev);
+            continue;
+          }
+          if (prev.href && prev.href !== href) {
+            // Source href changed: drop the old rewrite until the new sheet arrives.
+            upsertInjectedHandle(link, null);
+            upsertTransformedStyle(link, "", fallbackContainer, false);
+          }
           prev.href = href;
           prev.inFlightHref = href;
           processedSources.set(link, prev);
           pendingFetches.push(
             (async () => {
               try {
-                const res = await fetchExternalCss(href);
-                if (myRunId !== runId || !active) return;
+                const res = await themeCrossOriginCss(href, targetTheme);
+                if (myRunId !== runId || !active) {
+                  if (res && res.ok && res.handle) queueRemoveExternalCss(res.handle);
+                  return;
+                }
                 const entry = processedSources.get(link) || {};
                 entry.inFlightHref = null;
-                if (res && res.ok && typeof res.css === "string") {
-                  const transformed = colorEngine.transformCssText(res.css, targetTheme, cssOpts());
-                  upsertTransformedStyle(link, transformed, fallbackContainer, isShadow);
+                if (res && res.ok) {
+                  upsertInjectedHandle(link, res.handle || null);
                   const updated = processedSources.get(link) || entry;
                   updated.href = href;
                   updated.loaded = true;
@@ -1784,6 +1844,10 @@
           entry.styleEl = null;
           entry.transformedCss = "";
         }
+        if (entry && entry.injectedHandle) {
+          queueRemoveExternalCss(entry.injectedHandle);
+          delete entry.injectedHandle;
+        }
       }
       for (const st of injectedShadowStyles) st.remove();
       injectedShadowStyles.clear();
@@ -1960,6 +2024,7 @@
       }
       for (const entry of processedSources.values()) {
         if (entry && entry.styleEl) entry.styleEl.remove();
+        if (entry && entry.injectedHandle) queueRemoveExternalCss(entry.injectedHandle);
       }
       processedSources.clear();
       for (const s of injectedShadowStyles) {
@@ -2000,7 +2065,7 @@
       const failed = [];
       for (const entry of processedSources.values()) {
         if (!entry) continue;
-        if (entry.styleEl) rewritten++;
+        if (entry.styleEl || entry.injectedHandle) rewritten++;
         if (entry.inFlightHref) pending++;
         if (entry.failed && failed.length < 10) failed.push({ href: entry.href || "", error: entry.failed });
       }

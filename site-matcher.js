@@ -1146,7 +1146,7 @@
 
   /**
    * Adds or re-enables an override for `key` (a page origin or site pattern). Every writer (the picker's
-   * `picked` message, the content-script message API/agent bridge, and the Options page) goes through
+   * `picked` message, the content.js override messages, and the Options page) goes through
    * this so the stored shape, selector validation and the "re-picking updates action + tag" rule cannot
    * drift between call sites. Returns a new overrides map; storage stays a plain get/set on the caller.
    */

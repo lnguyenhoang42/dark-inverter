@@ -85,10 +85,10 @@ There is no build, lint, or test command.
 ### Engines, gating, and contrast guard (`content.js`)
 - **Theme detection (`dom-processor.js` `detectPageTheme`)**: bundled site `darkHint` → `html`/`body` theme attributes/classes → `<meta name="color-scheme" i>` → computed `color-scheme` (with OS dark check) → 4×4 shadow-piercing `elementFromPoint` luminance grid. With `detect: true` (default), pages already in the target theme are skipped. Users can toggle "Skip if already dark/light" per site, or use `mode: "light"` to flip a dark site to light.
 - **Dynamic (default; `mode: "dynamic"` or `"light"`)**:
-  - `dynamic-engine.js` reads same-origin `<style>`/`<link>` via CSSOM (incl. `@import`), cross-origin `<link>` sheets via the background `fetch-css` proxy, and `document`/`ShadowRoot` `adoptedStyleSheets` (a shared per-source override `CSSStyleSheet` spliced right after each source).
+  - `dynamic-engine.js` reads same-origin `<style>`/`<link>` via CSSOM (incl. `@import`), cross-origin `<link>` sheets via the background `theme-external-css` handler (which fetches, transforms via `color-engine.js`, and injects into `origin: "USER"` with forced `!important` inside `background.js` — raw cross-origin CSS never enters the content script or page DOM), and `document`/`ShadowRoot` `adoptedStyleSheets` (a shared per-source override `CSSStyleSheet` spliced right after each source).
   - Colors are rewritten by `color-engine.js` (hex, `rgb`/`hsl`/`oklab`/`oklch`, CSS Color 4 `none`, CSS Nesting, `@media`/`@container` range queries, `var(--x, fallback)`, custom properties, relative translucent overlays, scrim preservation, a dedicated `shadow` role).
   - Inline `style` colors and SVG presentation attributes (`fill`, `stroke`, `stop-color`, `flood-color`) are rewritten reversibly.
-  - `icon-classifier.js` (`smartIcons` toggle) samples small icons (`<= 64×64` or thin `<= 8px`) via `createImageBitmap` + `OffscreenCanvas` (or SVG text inspection) and marks dark monochrome glyphs on darkened surfaces with `data-dark-inverter-img="invert"`.
+  - `icon-classifier.js` (`smartIcons` toggle) classifies loaded small icons (`<= 64×64` or thin `<= 8px`; requires `complete && naturalWidth > 0`) by sampling pixels in-page first (canvas for same-origin/CORS images, `fetch` for same-origin SVGs), falling back to `fetch-image` only for cross-origin no-CORS assets, and marks dark monochrome glyphs on darkened surfaces with `data-dark-inverter-img="invert"`.
   - Dynamic element overrides filter the selected element and apply the same filter to nested media so the filters cancel; keep `keep` and `contrast` rules present in both document and shadow-root override sheets.
   - Settings syncs skip stylesheet rescans unless the target theme or contrast target changes. Do not add a full-document icon rescan to every storage sync; DOM mutations and icon/theme changes schedule the necessary scans.
 - **Invert (fallback; `mode: "invert"`)**:
@@ -104,32 +104,34 @@ There is no build, lint, or test command.
 - Override writes must go through the background `override-mutate` message and shared `site-matcher.js` helpers; do not add direct read-modify-write storage paths, which can overwrite concurrent picker/Options changes. If that message fails in transit (closed port / restarted service worker), reconcile against stored `overrides` instead of reporting failure, and only resend operations that are safe to repeat (`remove` and the enabled toggle); a repeated add/rename/import produces false errors.
 - **`contrastLevel`**: `"off" | "AA" | "AAA" | number` (legacy `autoContrast: false` migrates to `"off"`; default `"AAA"`).
 - **`smartIcons`**: boolean, default `true`.
-- **`agentBridgeEnabled`**: boolean, default `false`; enables the page-invokable testing bridge and is intentionally excluded from settings export/import.
 
 `background.js` listens to `storage.onChanged` to re-register scripts and push `{ type: "sync" }` to tabs.
 
 ### Messages
-- `fetch-css` (content → background): proxies cross-origin CSS (`text/css`, 1.5 MB cap, 40-entry LRU).
-- `fetch-image` (content → background): proxies small cross-origin images for pixel classification (`IMAGE_TYPES` allowlist, 512 KB cap).
+- `theme-external-css` (content → background): fetches cross-origin CSS (`text/css`, 1.5 MB cap, 40-entry LRU), transforms it inside `background.js` with `color-engine.js` (`forceImportant: true`), injects it via `chrome.scripting.insertCSS` (`origin: "USER"`) into the top frame, and returns an opaque `{ ok, handle }`. Raw cross-origin CSS never enters the content script.
+- `remove-external-css` (content → background): revokes a previously injected top-frame handle owned by `sender.tab.id` (stays allowed after disable so teardown can revoke it).
+- `fetch-image` (content → background): proxies small cross-origin images for pixel classification (`IMAGE_TYPES` allowlist, 512 KB cap, honors `Cross-Origin-Resource-Policy`).
 - `picked` (content → background): saves an element override.
-- `override-mutate` (Options/content → background): serializes override add/update/remove/clear/import operations to avoid lost updates.
+- `override-mutate` (Options/content → background): serializes override add/update/remove/clear/import operations to avoid lost updates. Extension pages can manage any key; content scripts are scoped to their own top-frame origin and cannot `merge`.
+- `health-clear` / `update-check` (Options → background): restricted to extension-page senders (`isExtensionPageSender`).
 - `sync` (background → content): re-applies settings in the tab.
 - `page-state` (popup → content): reports current mode/skip state.
 - `override-stats` (popup → content): on-demand override match counts.
-- `override-add` / `override-remove` / `override-test` / `override-list` (popup-or-agent → content): add/remove/test/list element overrides for the page origin (used by the testing bridge).
+- `override-add` / `override-remove` / `override-test` / `override-list` (extension page → content): add/remove/test/list element overrides for the page origin.
 
 ### Agent testing / real-site verification
 - **Element-picker regression gate (mandatory before merging picker/override changes):** Use a real browser with the unpacked extension on a disposable HTTP test page. Start Pick element from the popup, verify hover highlighting and chooser selection, save an action, and confirm the exact selector/action is persisted and applied. Remove that saved override from Options and confirm storage is cleared and the page's override marker/effect is gone. Also cancel with Escape and confirm the overlay and temporary cursor state are cleaned up. Verify save failures are visible in-page, not only in the console. Exercise a shadow-root selector when changing deep-selector behavior. Keep the harness outside the repository; do not add test tooling or dependencies.
 - Real Reddit (`shreddit-*`) is usually native-dark (`html.theme-dark`), so Dark Inverter skips when `detect` is on. To exercise Dynamic on real Reddit, temporarily switch the page to light (`theme-light` / light `color-scheme`) and restore after; Reddit blocks headless browsers.
-- `content.js` exposes the page testing bridge only when the explicit **Page testing bridge** preference is enabled. Dispatch `document.dispatchEvent(new CustomEvent("dark-inverter:command", { detail: { id, op, ... } }))`; results appear in `document.documentElement[data-dark-inverter-agent-result]` and a `dark-inverter:response` event. Ops: `ping`/`state`, `list`, `test {selector}`, `add {selector, action, tag?}`, `remove {selector}`, `clear`. Page scripts can invoke this bridge while enabled, so keep it off during normal browsing.
 - Known #29 finding (live Reddit, 2026-12): a saved deep shadow-DOM override (`host >>> inner`) persisted after reload but did not auto-apply until re-applied; after an active apply, scrolling/newly loaded posts were matched. Re-check this when touching override/shadow-root apply timing.
 
 ### Security-sensitive code (do not regress)
-- **`fetch-css` / `fetch-image` proxies in `background.js`**:
+- **`theme-external-css` / `fetch-image` proxies in `background.js`**:
   - Require `sender.frameId === 0` and validate `sender.url` origin against `sender.tab.url` on saved Dynamic/Light-mode sites.
   - Refuse every redirect (`fetchWithoutRedirects`): `redirect: "manual"` yields an opaque `opaqueredirect` with no readable `Location`, so a hop can never be vetted before it is sent, and `follow` would send it first (blind SSRF).
-  - Block loopback, private, link-local, multicast, and reserved IPv4/IPv6 ranges, trailing-dot hosts (`localhost.`), `.local`/`.internal`, LAN suffixes (`.lan`, `.home.arpa`, `.localdomain`, `.intranet`, `.corp`, `.home`, `.private`), and single-label intranet hostnames.
-  - Never serve or cache private/loopback CSS across public tabs (`cssCache` checks `finalUrl` and skips private hosts).
+  - Honor `Cross-Origin-Resource-Policy` (`same-origin` / `same-site`).
+  - Block loopback, private, link-local, multicast, and reserved IPv4/IPv6 ranges (including Teredo, deprecated site-local `fec0::/10`, benchmark/doc ranges), trailing-dot hosts (`localhost.`), `.local`/`.internal`, LAN suffixes (`.lan`, `.home.arpa`, `.localdomain`, `.intranet`, `.corp`, `.home`, `.private`), single-label intranet hostnames, embedded IPv4 DNS labels, known wildcard/rebinding DNS suffixes (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, etc.), and cross-host cloud metadata endpoints even from private tabs. Browser fetch cannot resolve/check arbitrary custom DNS answers; do not weaken these guards.
+  - Cross-origin stylesheet text must never enter the content script or page-readable DOM (`<style>`, adopted sheets, attributes); fetch, transform, and inject it inside `background.js` via `chrome.scripting.insertCSS` (`origin: "USER"`), returning only an opaque handle.
+  - Never serve or cache private/loopback CSS across public tabs (`cssCache` checks `finalUrl` and skips caching/reads for private tabs).
   - Use `credentials: "omit"`, strict MIME checks, streamed byte caps, and cancel response bodies on early returns.
 - **Pattern validation**: iterative glob, no regex backtracking; rejects `sub.*.com` and invalid IPv4 octets; supports bracketed IPv6 hosts.
 - **`tabs.onUpdated`**: guards `changeInfo.status !== "loading"` to avoid racing `document_start`.

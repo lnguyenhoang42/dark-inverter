@@ -1115,6 +1115,7 @@
       important = " !important";
       val = val.slice(0, impMatch.index).trim();
     }
+    if (opts && opts.forceImportant) important = " !important";
 
     if (propLower.startsWith("--")) {
       const pairs = transformCustomProperty(prop, val, targetTheme, opts);

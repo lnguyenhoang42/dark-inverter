@@ -9,6 +9,12 @@ Switch any site's theme cleanly with one click — powered by a semantic **Dynam
 
 ---
 
+## What's new in 2.3.1
+
+- **Removed the page testing bridge:** the Options toggle, stored preference, and page-facing `dark-inverter:command` event are gone. Overrides are managed from the element picker and Options only.
+- **Hardened cross-origin theming:** cross-origin stylesheets are now fetched, color-rewritten, and applied entirely inside the background worker with `chrome.scripting.insertCSS` (user origin). Raw cross-origin CSS never enters the content script or the page DOM/CSSOM. Fetches refuse redirects, honor `Cross-Origin-Resource-Policy`, and block wildcard-DNS loopback services and embedded-IPv4 address tricks.
+- **Faster, quieter Smart Icon sampling:** loaded same-origin and CORS-enabled cross-origin images are sampled in-page without extra requests; images that have not loaded yet wait for `load`, and broken or blocked images are skipped.
+
 ## What's new in 2.3.0
 
 - **Redesigned Options:** a Library with folders, tags, search, and **List / Cards** layouts; settings, Problems, and Updates are tabs in one place. The compact List layout fits many more sites on screen, and sites without overrides no longer take an extra row.

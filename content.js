@@ -239,11 +239,9 @@
   const SHEET_POLL_HOOKED_MS = 2000;
   const PAGE_HOOK_PING_EVENT = "dark-inverter:ping";
   const PAGE_HOOK_PONG_EVENT = "dark-inverter:pong";
-  const AGENT_COMMAND_EVENT = "dark-inverter:command";
   let sheetCheckTimer = null;
   let sheetPollTimer = null;
   let pageHookConfirmed = false;
-  let agentBridgeEnabled = false;
   const dynamicEngine =
     colorEngine && dynamicApi
       ? dynamicApi.createDynamicEngine({
@@ -252,10 +250,12 @@
           colorEngine,
           domProcessor: dom,
           getComputedStyleFn: (el) => getComputedStyle(el),
-          fetchCss: (url) =>
+          // Cross-origin stylesheets are fetched, transformed, and injected inside background.js
+          // (origin: "USER"). The content script holds only an opaque handle for teardown.
+          themeExternalCss: (url, targetTheme) =>
             new Promise((resolve) => {
               try {
-                chrome.runtime.sendMessage({ type: "fetch-css", url }, (res) => {
+                chrome.runtime.sendMessage({ type: "theme-external-css", url, targetTheme }, (res) => {
                   if (chrome.runtime.lastError) resolve({ ok: false });
                   else {
                     if (res && res.ok === false) reportFetchFailure("css", url, res);
@@ -264,6 +264,17 @@
                 });
               } catch {
                 resolve({ ok: false });
+              }
+            }),
+          removeExternalCss: (handle) =>
+            new Promise((resolve) => {
+              try {
+                chrome.runtime.sendMessage({ type: "remove-external-css", handle }, (res) => {
+                  if (chrome.runtime.lastError) { resolve(false); return; }
+                  resolve(Boolean(res && res.ok));
+                });
+              } catch {
+                resolve(false);
               }
             }),
         })
@@ -1490,11 +1501,9 @@
         "overrides",
         "contrastLevel",
         "smartIcons",
-        "agentBridgeEnabled",
       ]);
       if (seq !== syncSeq) return;
       smartIcons = stored.smartIcons !== false;
-      setAgentBridgeEnabled(stored.agentBridgeEnabled === true);
       const darkSites = stored.darkSites || [];
       const overrides = stored.overrides || {};
       const href = location.href;
@@ -1527,7 +1536,6 @@
         },
         `sync-failed|${location.origin}`
       );
-      setAgentBridgeEnabled(false);
       clearPreloadShield();
     }
   }
@@ -1556,7 +1564,6 @@
     if (isExtensionContextAlive()) return;
     document.removeEventListener(TAKEOVER_EVENT, onTakeoverRequest);
     document.removeEventListener(PAGE_HOOK_PONG_EVENT, onPageHookPong, true);
-    setAgentBridgeEnabled(false);
     window.removeEventListener("popstate", onPossibleUrlChange);
     window.removeEventListener("hashchange", onPossibleUrlChange);
     syncSeq++; // drop any in-flight syncFromStorage result
@@ -1908,64 +1915,6 @@
       return false;
     }
   });
-
-  // Automation bridge for agents (e.g. browse eval runs in page world and cannot call chrome.runtime).
-  // Dispatch: document.dispatchEvent(new CustomEvent('dark-inverter:command', {detail:{id, op, ...}}))
-  // Result:  document.documentElement.getAttribute('data-dark-inverter-agent-result') (JSON) and
-  //          'dark-inverter:response' CustomEvent detail. Ops: ping/state/list/test/add/remove/clear.
-  async function handleAgentCommand(detail) {
-    const op = detail && typeof detail.op === "string" ? detail.op : "";
-    if (op === "ping" || op === "state") {
-      return { ok: true, op, state: getPageState(), key: getOverrideKey(), overrides: currentOverrides.length };
-    }
-    if (op === "list") {
-      return { ok: true, op, key: getOverrideKey(), overrides: Array.isArray(currentOverrides) ? currentOverrides : [] };
-    }
-    if (op === "test") {
-      return { ok: true, op, result: describeMatches(String(detail.selector || "")) };
-    }
-    if (op === "add") {
-      const res = await upsertOverride(String(detail.selector || ""), detail.action, detail.tag);
-      if (res.ok) { await syncFromStorage(); applyOverrides(); }
-      return { ok: res.ok, op, result: res, match: res.ok ? describeMatches(String(detail.selector || "")) : null };
-    }
-    if (op === "remove") {
-      const res = await removeOverride(String(detail.selector || ""));
-      if (res.ok) { await syncFromStorage(); applyOverrides(); }
-      return { ok: res.ok, op, result: res };
-    }
-    if (op === "clear") {
-      const key = getOverrideKey();
-      if (!key) return { ok: false, op, error: "No origin for this page." };
-      const result = await mutateOverride("clear");
-      if (!result.ok) return { ok: false, op, error: result.error };
-      await syncFromStorage();
-      applyOverrides();
-      return { ok: true, op, key, removed: result.removed };
-    }
-    return { ok: false, error: "Unknown op. Use ping|state|list|test|add|remove|clear." };
-  }
-
-  function onAgentCommand(e) {
-    const detail = e && e.detail && typeof e.detail === "object" ? e.detail : {};
-    const id = typeof detail.id === "string" ? detail.id : null;
-    handleAgentCommand(detail).then((result) => {
-      const payload = { id, ...result, at: Date.now() };
-      try { document.documentElement.setAttribute("data-dark-inverter-agent-result", JSON.stringify(payload)); } catch {}
-      try { document.dispatchEvent(new CustomEvent("dark-inverter:response", { detail: payload })); } catch {}
-    }).catch((err) => {
-      const payload = { id, ok: false, error: String((err && err.message) || err), at: Date.now() };
-      try { document.documentElement.setAttribute("data-dark-inverter-agent-result", JSON.stringify(payload)); } catch {}
-      try { document.dispatchEvent(new CustomEvent("dark-inverter:response", { detail: payload })); } catch {}
-    });
-  }
-
-  function setAgentBridgeEnabled(enabled) {
-    if (agentBridgeEnabled === enabled) return;
-    agentBridgeEnabled = enabled;
-    if (enabled) document.addEventListener(AGENT_COMMAND_EVENT, onAgentCommand);
-    else document.removeEventListener(AGENT_COMMAND_EVENT, onAgentCommand);
-  }
 
   syncFromStorage();
 })();

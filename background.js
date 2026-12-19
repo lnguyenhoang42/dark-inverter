@@ -1,7 +1,8 @@
 // background.js — MV3 service worker managing dynamic document_start registrations, CORS CSS fetching, tab syncing, badge state, and element picker messages.
-importScripts("site-matcher.js");
+importScripts("site-matcher.js", "color-engine.js");
 
 const matcher = globalThis.DarkInverterMatcher;
+const colorEngine = globalThis.DarkInverterColor;
 
 const PRELOAD_SCRIPT_ID = "dark-inverter-preload";
 const CONDITIONAL_SCRIPT_ID = "dark-inverter-conditional";
@@ -31,6 +32,10 @@ const MAX_CSS_BYTES = 1_500_000;
 const CSS_FETCH_TIMEOUT_MS = 5000;
 
 const cssCache = new Map();
+// Opaque handles for extension-transformed cross-origin CSS injected into top frames (origin: "USER").
+// Raw cross-origin CSS text never enters the content script, and content scripts can never inject arbitrary CSS.
+const injectedExternalCss = new Map(); // tabId -> Map<handle, css>
+let externalCssHandleSeq = 0;
 
 // Smart icon inversion: small images are fetched (no cookies) only so the content script can sample
 // their pixels; bytes are never injected into the page.
@@ -83,19 +88,30 @@ function recordOverrideStatus(raw) {
     const missing = Array.isArray(raw.missing) ? raw.missing : [];
     const stored = await chrome.storage.local.get(["overrideStatus", "overrides"]);
     const status = matcher.normalizeOverrideStatus(stored.overrideStatus);
+    const normalizedIncoming = matcher.normalizeOverrideStatus({
+      [senderKey]: { at: 0, checked: matched.length + missing.length, matched, missing },
+    })[senderKey];
+    if (!normalizedIncoming) return { ok: false, error: "Invalid override status." };
+    const cleanMatched = normalizedIncoming.matched;
+    const cleanMissing = normalizedIncoming.missing;
     const prev = status[senderKey];
     const same =
       prev &&
-      prev.matched.length === matched.length &&
-      prev.missing.length === missing.length &&
-      prev.matched.every((s, i) => s === matched[i]) &&
-      prev.missing.every((s, i) => s === missing[i]);
+      prev.matched.length === cleanMatched.length &&
+      prev.missing.length === cleanMissing.length &&
+      prev.matched.every((s, i) => s === cleanMatched[i]) &&
+      prev.missing.every((s, i) => s === cleanMissing[i]);
     const now = Date.now();
     // Collapse no-op snapshots (applyOverrides runs on every DOM mutation) to one write every 10 minutes.
     if (same && now - prev.at < 10 * 60 * 1000) return { ok: true };
-    status[senderKey] = { at: now, checked: matched.length + missing.length, matched, missing };
+    status[senderKey] = {
+      at: now,
+      checked: cleanMatched.length + cleanMissing.length,
+      matched: cleanMatched,
+      missing: cleanMissing,
+    };
     await chrome.storage.local.set({ overrideStatus: status });
-    const newMissing = missing.filter((sel) => !prev || !prev.missing.includes(sel));
+    const newMissing = cleanMissing.filter((sel) => !prev || !prev.missing.includes(sel));
     const parts = urlParts(typeof raw.href === "string" ? raw.href : senderKey);
     for (const selector of newMissing) {
       const label = parts.origin.replace(/^https?:\/\//, "") || senderKey;
@@ -169,6 +185,20 @@ function compareVersions(a, b) {
   return 0;
 }
 
+function isAllowedReleaseUrl(url) {
+  if (typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === "https:" &&
+      parsed.hostname === "github.com" &&
+      parsed.pathname.startsWith(`/${UPDATE_REPO}/`)
+    );
+  } catch {
+    return false;
+  }
+}
+
 let updateCheckInFlight = null;
 
 async function checkForUpdates(force) {
@@ -207,7 +237,7 @@ async function checkForUpdates(force) {
       const release = {
         version,
         tag: tag || `v${version}`,
-        url: typeof data.html_url === "string" && /^https:\/\//.test(data.html_url) ? data.html_url : UPDATE_PAGE_URL,
+        url: isAllowedReleaseUrl(data.html_url) ? data.html_url : UPDATE_PAGE_URL,
         notes: typeof data.body === "string" ? data.body.slice(0, 20000) : "",
         publishedAt: typeof data.published_at === "string" ? data.published_at : "",
         name: typeof data.name === "string" ? data.name.slice(0, 200) : "",
@@ -446,6 +476,24 @@ function queueSyncContentScripts() {
   return registrationQueue;
 }
 
+// Public wildcard-DNS / loopback-mapping services. Their hostnames are not private literals,
+// but they resolve to 127.0.0.1 (or an arbitrary embedded IPv4), bypassing the hostname check.
+const PRIVATE_DNS_WILDCARD_SUFFIXES = [
+  "nip.io",
+  "sslip.io",
+  "xip.io",
+  "localtest.me",
+  "lvh.me",
+  "loca.lt",
+  "vcap.me",
+  "traefik.me",
+  "local.gd",
+  "1u.ms",
+  "rbndr.us",
+  "rebind.network",
+  "rebind.it",
+];
+
 function isPrivateOrLoopbackHost(hostname) {
   if (!hostname) return true;
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
@@ -457,16 +505,27 @@ function isPrivateOrLoopbackHost(hostname) {
     h.endsWith(".internal") ||
     // Home-router / intranet suffixes that are not public TLDs (RFC 8375 home.arpa, common LAN defaults)
     /\.(?:lan|home\.arpa|localdomain|intranet|corp|home|private)$/.test(h) ||
+    PRIVATE_DNS_WILDCARD_SUFFIXES.some((suffix) => h === suffix || h.endsWith(`.${suffix}`)) ||
     h === "0.0.0.0" ||
     h === "::1" ||
     h === "::"
   ) {
     return true;
   }
+  // An IPv4 literal embedded as DNS labels under another domain (e.g. 127.0.0.1.example.com).
+  const labels = h.split(".");
+  if (labels.length > 4) {
+    for (let i = 0; i <= labels.length - 4; i++) {
+      const candidate = labels.slice(i, i + 4).join(".");
+      if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(candidate) && isPrivateOrLoopbackHost(candidate)) {
+        return true;
+      }
+    }
+  }
   // IPv6 special-use / non-global ranges (loopback, unspecified, IPv4-mapped/compatible, link-local,
-  // site-local, unique-local, multicast, NAT64 well-known, 6to4, discard)
+  // site-local, unique-local, multicast, NAT64 well-known, 6to4, Teredo, benchmark/doc, discard)
   if (h.includes(":")) {
-    if (/^(?:fe[89abcdef][0-9a-f]|f[cd][0-9a-f]{2}|ff[0-9a-f]{2}|::|64:ff9b:|2002:|100::)/i.test(h)) {
+    if (/^(?:fe[89a-f][0-9a-f]|f[cd][0-9a-f]{2}|ff[0-9a-f]{2}|::|64:ff9b:|2002:|2001:(?:0|2|10|20|db8):|2001::|100::)/i.test(h)) {
       return true;
     }
     return false;
@@ -480,8 +539,11 @@ function isPrivateOrLoopbackHost(hostname) {
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
-    if (a === 192 && b === 0 && c === 0) return true;
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+    if (a === 192 && b === 88 && c === 99) return true;
     if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a === 198 && b === 51 && c === 100) return true;
+    if (a === 203 && b === 0 && c === 113) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
   }
   return false;
@@ -525,6 +587,15 @@ async function fetchWithoutRedirects(url, tabUrl, controller, label) {
   return { ok: true, res, finalUrl: res.url || url };
 }
 
+function isMetadataHost(hostname) {
+  if (!hostname) return false;
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (h === "fd00:ec2::254" || h === "metadata.google.internal") return true;
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4 && Number(ipv4[1]) === 169 && Number(ipv4[2]) === 254) return true;
+  return false;
+}
+
 function isFetchTargetAllowed(targetUrl, tabUrl) {
   let targetParsed, tabParsed;
   try {
@@ -534,6 +605,13 @@ function isFetchTargetAllowed(targetUrl, tabUrl) {
     return false;
   }
   if (targetParsed.protocol !== "http:" && targetParsed.protocol !== "https:") return false;
+  // Block cross-host fetches to link-local / cloud metadata endpoints even from private/loopback tabs.
+  if (
+    isMetadataHost(targetParsed.hostname) &&
+    targetParsed.hostname.toLowerCase() !== tabParsed.hostname.toLowerCase()
+  ) {
+    return false;
+  }
   // Block public pages from probing loopback/private/link-local addresses (prevents SSRF / PNA bypass)
   if (isPrivateOrLoopbackHost(targetParsed.hostname) && !isPrivateOrLoopbackHost(tabParsed.hostname)) {
     return false;
@@ -602,8 +680,60 @@ function bytesToBase64(bytes) {
   return btoa(bin);
 }
 
+const CORP_MULTI_PART_SUFFIXES = new Set([
+  "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
+  "com.au", "net.au", "org.au", "edu.au", "gov.au",
+  "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+  "co.nz", "net.nz", "org.nz",
+  "co.in", "net.in", "org.in",
+  "com.br", "org.br", "net.br",
+  "co.za", "org.za",
+  "com.cn", "org.cn", "net.cn",
+  "com.tw", "org.tw", "net.tw",
+  "com.mx", "org.mx",
+  "com.sg", "org.sg",
+  "com.hk", "org.hk",
+  "co.kr", "or.kr",
+  "com.tr", "org.tr",
+]);
+
+function getRegistrableSite(hostname) {
+  const h = (hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!h) return "";
+  if (h.includes(":") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(h) || !h.includes(".")) return h;
+  const labels = h.split(".");
+  if (labels.length <= 2) return h;
+  const lastTwo = labels.slice(-2).join(".");
+  const take = CORP_MULTI_PART_SUFFIXES.has(lastTwo) ? 3 : 2;
+  return labels.slice(-Math.min(labels.length, take)).join(".");
+}
+
+function isCorpAllowed(res, targetUrl, tabUrl) {
+  const corp = res.headers && typeof res.headers.get === "function"
+    ? (res.headers.get("cross-origin-resource-policy") || "").trim().toLowerCase()
+    : "";
+  if (!corp || corp === "cross-origin") return true;
+  let targetParsed, tabParsed;
+  try {
+    targetParsed = new URL(targetUrl);
+    tabParsed = new URL(tabUrl);
+  } catch {
+    return false;
+  }
+  if (corp === "same-origin") {
+    return targetParsed.origin === tabParsed.origin;
+  }
+  if (corp === "same-site") {
+    return (
+      targetParsed.protocol === tabParsed.protocol &&
+      getRegistrableSite(targetParsed.hostname) === getRegistrableSite(tabParsed.hostname)
+    );
+  }
+  return true;
+}
+
 /** Same SSRF guards as fetchExternalStylesheet: http(s) only, no private/loopback targets, redirects
- *  refused, no cookies, image MIME allowlist, streamed size cap. */
+ *  refused, no cookies, CORP honored, image MIME allowlist, streamed size cap. */
 async function fetchImageForClassification(url, tabUrl) {
   if (!isFetchTargetAllowed(url, tabUrl)) {
     return { ok: false, error: "Blocked image URL." };
@@ -613,10 +743,14 @@ async function fetchImageForClassification(url, tabUrl) {
   try {
     const fetched = await fetchWithoutRedirects(url, tabUrl, controller, "image");
     if (!fetched.ok) return fetched;
-    const { res } = fetched;
+    const { res, finalUrl } = fetched;
     if (!res.ok) {
       cancelResponseBody(res);
       return { ok: false, error: "Image fetch failed." };
+    }
+    if (!isCorpAllowed(res, finalUrl, tabUrl)) {
+      cancelResponseBody(res);
+      return { ok: false, error: "Blocked by Cross-Origin-Resource-Policy." };
     }
     const contentType = res.headers && typeof res.headers.get === "function"
       ? (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase()
@@ -646,7 +780,15 @@ async function fetchExternalStylesheet(url, tabUrl) {
   if (!isFetchTargetAllowed(url, tabUrl)) {
     return { ok: false, error: "Blocked stylesheet URL." };
   }
-  if (cssCache.has(url)) {
+  let tabIsPrivate = true;
+  try {
+    tabIsPrivate = isPrivateOrLoopbackHost(new URL(tabUrl).hostname);
+  } catch {
+    tabIsPrivate = true;
+  }
+  // Never serve or populate the shared CSS cache on behalf of a private/loopback tab, so a
+  // rebinding fetch from a local page cannot poison public tabs under the same URL key.
+  if (!tabIsPrivate && cssCache.has(url)) {
     const cached = cssCache.get(url);
     if (!isFetchTargetAllowed(cached.finalUrl, tabUrl)) {
       return { ok: false, error: "Blocked redirected stylesheet URL." };
@@ -665,6 +807,10 @@ async function fetchExternalStylesheet(url, tabUrl) {
     if (!res.ok) {
       cancelResponseBody(res);
       return { ok: false, error: "Stylesheet fetch failed." };
+    }
+    if (!isCorpAllowed(res, finalUrl, tabUrl)) {
+      cancelResponseBody(res);
+      return { ok: false, error: "Blocked by Cross-Origin-Resource-Policy." };
     }
 
     // Require text/css MIME type so HTML/JSON endpoints cannot be reflected into page DOM
@@ -695,7 +841,7 @@ async function fetchExternalStylesheet(url, tabUrl) {
     } catch {
       finalIsPrivate = true;
     }
-    if (!finalIsPrivate) {
+    if (!tabIsPrivate && !finalIsPrivate) {
       if (cssCache.size >= MAX_CSS_CACHE_ENTRIES) {
         const oldestKey = cssCache.keys().next().value;
         cssCache.delete(oldestKey);
@@ -993,6 +1139,7 @@ chrome.tabs.onUpdated.addListener(async (_tabId, changeInfo, tab) => {
   await updateBadgeForTab(tab);
   if (changeInfo.status === "loading") {
     syncedTabUrls.delete(_tabId);
+    injectedExternalCss.delete(_tabId);
     return;
   }
   if (!changeInfo.url && changeInfo.status === "complete" && syncedTabUrls.get(_tabId) === tab.url) return;
@@ -1010,7 +1157,10 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   }
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => syncedTabUrls.delete(tabId));
+chrome.tabs.onRemoved.addListener((tabId) => {
+  syncedTabUrls.delete(tabId);
+  injectedExternalCss.delete(tabId);
+});
 
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== "local") return;
@@ -1027,8 +1177,7 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
     !changes.darkSites &&
     !changes.overrides &&
     !changes.contrastLevel &&
-    !changes.smartIcons &&
-    !changes.agentBridgeEnabled
+    !changes.smartIcons
   ) return;
   if (changes.darkSites) {
     const prev = changes.darkSites.oldValue;
@@ -1048,8 +1197,7 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
     changes.darkSites ||
     changes.overrides ||
     changes.contrastLevel ||
-    changes.smartIcons ||
-    changes.agentBridgeEnabled
+    changes.smartIcons
   ) {
     scheduleSettingsSync(changes);
   }
@@ -1060,6 +1208,17 @@ chrome.commands.onCommand.addListener(async (command) => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   await toggleDarkForTab(tab);
 });
+
+function isExtensionPageSender(sender) {
+  if (!sender || sender.id !== chrome.runtime.id) return false;
+  try {
+    const senderOrigin = new URL(sender.url || "").origin;
+    const receiverOrigin = new URL(chrome.runtime.getURL("")).origin;
+    return Boolean(senderOrigin) && senderOrigin === receiverOrigin;
+  } catch {
+    return false;
+  }
+}
 
 function getValidatedTopFrameUrl(sender) {
   if (!sender || sender.frameId !== 0) return null;
@@ -1079,33 +1238,35 @@ function getValidatedTopFrameUrl(sender) {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === "health-log") {
-    if (sender.id !== chrome.runtime.id) {
+    const fromExtensionPage = isExtensionPageSender(sender);
+    const pageUrl = fromExtensionPage ? null : getValidatedTopFrameUrl(sender);
+    if (!fromExtensionPage && !pageUrl) {
       sendResponse({ ok: false, error: "Invalid extension sender." });
       return false;
     }
     const record = msg.record && typeof msg.record === "object" ? msg.record : {};
-    const tabUrl = sender.tab?.url && matcher.isHttpUrl(sender.tab.url) ? sender.tab.url : "";
-    const fallback = tabUrl ? urlParts(tabUrl) : null;
+    const fallback = pageUrl ? urlParts(pageUrl) : null;
     logHealth({
       ...record,
       at: typeof record.at === "number" ? record.at : Date.now(),
-      origin: record.origin || (fallback ? fallback.origin : ""),
-      path: record.path || (fallback ? fallback.path : ""),
+      origin: fromExtensionPage ? (record.origin || "") : (fallback ? fallback.origin : ""),
+      path: fromExtensionPage ? (record.path || "") : (fallback ? fallback.path : ""),
     });
     sendResponse({ ok: true });
     return false;
   }
 
   if (msg?.type === "health-clear") {
-    if (sender.id !== chrome.runtime.id) {
-      sendResponse({ ok: false, error: "Invalid extension sender." });
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ ok: false, error: "Only extension pages can clear the health log." });
       return false;
     }
     // Clear after any in-flight health/status writes so a late append cannot resurrect a record,
     // and keep "applied" snapshots while dropping missing selectors so override chips stay useful.
     const afterStatus = overrideStatusQueue;
+    const afterHealth = healthWriteQueue;
     const task = afterStatus
-      .then(() => healthWriteQueue)
+      .then(() => afterHealth)
       .then(async () => {
         const { overrideStatus } = await chrome.storage.local.get("overrideStatus");
         const norm = matcher.normalizeOverrideStatus(overrideStatus);
@@ -1126,16 +1287,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg?.type === "override-status") {
-    if (sender.id !== chrome.runtime.id) {
-      sendResponse({ ok: false, error: "Invalid extension sender." });
+    const pageUrl = getValidatedTopFrameUrl(sender);
+    if (!pageUrl) {
+      sendResponse({ ok: false, error: "Override status is only allowed from the top frame." });
       return false;
     }
-    const tabUrl = sender.tab?.url && matcher.isHttpUrl(sender.tab.url) ? sender.tab.url : "";
+    const statusKey = typeof msg.key === "string" ? msg.key : "";
+    let pageOrigin = "";
+    try { pageOrigin = new URL(pageUrl).origin; } catch {}
+    if (!statusKey || (statusKey !== pageOrigin && !matcher.matchesSitePattern(statusKey, pageUrl))) {
+      sendResponse({ ok: false, error: "Override status key does not match this tab." });
+      return false;
+    }
     recordOverrideStatus({
-      key: msg.key,
+      key: statusKey,
       matched: msg.matched,
       missing: msg.missing,
-      href: tabUrl,
+      href: pageUrl,
     }).then(
       (result) => sendResponse(result),
       (err) => sendResponse({ ok: false, error: err?.message || "Failed to record override status." })
@@ -1144,8 +1312,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg?.type === "update-check") {
-    if (sender.id !== chrome.runtime.id) {
-      sendResponse({ ok: false, error: "Invalid extension sender." });
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ ok: false, error: "Only extension pages can check for updates." });
       return false;
     }
     checkForUpdates(msg.force !== false).then(
@@ -1156,9 +1324,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg?.type === "override-mutate") {
-    if (sender.id !== chrome.runtime.id) {
-      sendResponse({ ok: false, error: "Invalid extension sender." });
-      return false;
+    const fromExtensionPage = isExtensionPageSender(sender);
+    if (!fromExtensionPage) {
+      const pageUrl = getValidatedTopFrameUrl(sender);
+      let pageOrigin = "";
+      try { pageOrigin = pageUrl ? new URL(pageUrl).origin : ""; } catch {}
+      if (!pageUrl || !pageOrigin) {
+        sendResponse({ ok: false, error: "Invalid extension sender." });
+        return false;
+      }
+      if (msg.operation === "merge" || msg.key !== pageOrigin) {
+        sendResponse({ ok: false, error: "Content scripts can only modify overrides for their own origin." });
+        return false;
+      }
     }
     mutateStoredOverrides(msg.operation, msg.key, msg.selector, msg.itemOrPatch).then(
       (result) => sendResponse(result),
@@ -1167,30 +1345,83 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  if (msg?.type === "fetch-css") {
+  if (msg?.type === "theme-external-css") {
     const pageUrl = getValidatedTopFrameUrl(sender);
-    if (!pageUrl) {
-      sendResponse({ ok: false, error: "CSS fetch is only allowed from the top frame." });
+    const tabId = sender?.tab?.id;
+    if (!pageUrl || !Number.isInteger(tabId)) {
+      sendResponse({ ok: false, error: "External CSS theming is only allowed from the top frame." });
       return false;
     }
     if (!matcher.isHttpUrl(msg.url)) {
       sendResponse({ ok: false, error: "Invalid CSS fetch URL." });
       return false;
     }
+    const targetTheme = msg.targetTheme === "light" ? "light" : msg.targetTheme === "dark" ? "dark" : "";
+    if (!targetTheme) {
+      sendResponse({ ok: false, error: "Invalid target theme." });
+      return false;
+    }
     (async () => {
       try {
-        const { darkSites = [] } = await chrome.storage.local.get("darkSites");
-        const siteMode = matcher.resolveSiteMode(darkSites, pageUrl);
-        if (siteMode !== "dynamic" && siteMode !== "light") {
+        const stored = await chrome.storage.local.get(["darkSites", "contrastLevel"]);
+        const settings = matcher.resolveSiteSettings(stored.darkSites || [], pageUrl);
+        if (!settings || (settings.mode !== "dynamic" && settings.mode !== "light")) {
           sendResponse({ ok: false, error: "Dynamic mode is not enabled for this tab." });
           return;
         }
-        const res = await fetchExternalStylesheet(msg.url, pageUrl);
-        sendResponse(res);
+        const fetched = await fetchExternalStylesheet(msg.url, pageUrl);
+        if (!fetched || !fetched.ok || typeof fetched.css !== "string") {
+          sendResponse(fetched || { ok: false, error: "CSS fetch failed." });
+          return;
+        }
+        const contrastLevel = matcher.resolveContrastLevel(stored, settings.contrast);
+        const textContrast = colorEngine.stylesheetTextContrast(contrastLevel);
+        // chrome.scripting.insertCSS places extension styles before page author sheets,
+        // so transformed declarations must win over the original linked colors explicitly.
+        const transformed = colorEngine.transformCssText(fetched.css, targetTheme, {
+          textContrast,
+          forceImportant: true,
+        });
+        if (!transformed) {
+          sendResponse({ ok: true, handle: null });
+          return;
+        }
+        const handle = `di-ext-${++externalCssHandleSeq}`;
+        const css = `/* dark-inverter-dynamic-${handle} */\n${transformed}`;
+        await chrome.scripting.insertCSS({ target: { tabId, frameIds: [0] }, css, origin: "USER" });
+        let tabMap = injectedExternalCss.get(tabId);
+        if (!tabMap) {
+          tabMap = new Map();
+          injectedExternalCss.set(tabId, tabMap);
+        }
+        tabMap.set(handle, css);
+        sendResponse({ ok: true, handle });
       } catch (err) {
-        sendResponse({ ok: false, error: err?.message || "CSS fetch failed." });
+        sendResponse({ ok: false, error: err?.message || "External CSS theming failed." });
       }
     })();
+    return true;
+  }
+
+  if (msg?.type === "remove-external-css") {
+    const tabId = sender?.tab?.id;
+    const handle = typeof msg.handle === "string" ? msg.handle : "";
+    if (sender?.frameId !== 0 || !Number.isInteger(tabId) || !handle) {
+      sendResponse({ ok: false, error: "Invalid external CSS removal request." });
+      return false;
+    }
+    const tabMap = injectedExternalCss.get(tabId);
+    const css = tabMap ? tabMap.get(handle) : null;
+    if (!css) {
+      sendResponse({ ok: true });
+      return false;
+    }
+    tabMap.delete(handle);
+    if (tabMap.size === 0) injectedExternalCss.delete(tabId);
+    chrome.scripting.removeCSS({ target: { tabId, frameIds: [0] }, css, origin: "USER" }).then(
+      () => sendResponse({ ok: true }),
+      () => sendResponse({ ok: true })
+    );
     return true;
   }
 

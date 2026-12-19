@@ -250,6 +250,7 @@
     const verdicts = new Map(); // `${theme}|${url}` -> "invert" | "keep" | Promise
     const marked = new Set();
     const markedUrl = new WeakMap(); // Element -> url its verdict was based on
+    const waitingImgs = new WeakSet(); // <img> waiting for native load before classifying
     const injected = new Set();
     let ruleRoots = new WeakSet();
     let enabled = false;
@@ -424,6 +425,28 @@
           if (markedUrl.has(el)) unmark(el);
           continue;
         }
+        // Require <img> elements to have actually loaded in the page before classifying so
+        // CSP/CORP/SRI-blocked or dead URLs never trigger a background proxy fetch.
+        if (el.tagName === "IMG") {
+          if (el.complete === false) {
+            if (!waitingImgs.has(el) && typeof el.addEventListener === "function") {
+              waitingImgs.add(el);
+              el.addEventListener(
+                "load",
+                () => {
+                  waitingImgs.delete(el);
+                  if (enabled) scan(el);
+                },
+                { once: true }
+              );
+            }
+            continue;
+          }
+          if (el.naturalWidth === 0) {
+            if (markedUrl.has(el)) unmark(el);
+            continue;
+          }
+        }
         const raw = el.tagName === "IMG" ? el.currentSrc || el.getAttribute("src") : singleBackgroundUrl(cs.backgroundImage);
         const url = resolveUrl(raw);
         const prevUrl = markedUrl.get(el);
@@ -435,8 +458,77 @@
       return out;
     }
 
-    async function classifyUrl(url, t) {
-      const res = url.startsWith("data:") ? readDataUrl(url) : await fetchImage(url);
+    function isSameOriginUrl(url) {
+      try {
+        const pageHref = (d && d.location && d.location.href) || d.baseURI;
+        if (!pageHref) return false;
+        return new URL(url).origin === new URL(pageHref).origin;
+      } catch {
+        return false;
+      }
+    }
+
+    /**
+     * Tries sampling a loaded raster <img> directly in the content script (works for same-origin
+     * and CORS-enabled cross-origin images with zero extra network requests). Throws SecurityError
+     * on tainted cross-origin images, in which case we return null and fall back to fetchImage.
+     */
+    function trySampleLoadedImg(el, url) {
+      if (!el || el.tagName !== "IMG") return null;
+      if (!(el.naturalWidth > 0 && el.naturalHeight > 0)) return null;
+      if (url.startsWith("data:") || /\.svg(?:[?#]|$)/i.test(url)) return null;
+      if (typeof OffscreenCanvas !== "function") return null;
+      try {
+        const scale = Math.min(1, SAMPLE_SIDE / Math.max(el.naturalWidth, el.naturalHeight, 1));
+        const w = Math.max(1, Math.round(el.naturalWidth * scale));
+        const h = Math.max(1, Math.round(el.naturalHeight * scale));
+        const canvas = new OffscreenCanvas(w, h);
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) return null;
+        ctx.drawImage(el, 0, 0, w, h);
+        return { data: ctx.getImageData(0, 0, w, h).data, width: w, height: h };
+      } catch {
+        return null;
+      }
+    }
+
+    async function fetchSameOriginImage(url) {
+      if (typeof fetch !== "function") return null;
+      try {
+        const res = await fetch(url, { credentials: "omit", redirect: "manual" });
+        if (!res || !res.ok || res.type === "opaqueredirect") return null;
+        const type = res.headers && typeof res.headers.get === "function"
+          ? (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase()
+          : "";
+        if (!type.startsWith("image/")) return null;
+        const buf = new Uint8Array(await res.arrayBuffer());
+        if (buf.byteLength > 512000) return null;
+        let bin = "";
+        const CHUNK = 0x8000;
+        for (let i = 0; i < buf.length; i += CHUNK) {
+          bin += String.fromCharCode.apply(null, buf.subarray(i, i + CHUNK));
+        }
+        return { ok: true, type, data: btoa(bin) };
+      } catch {
+        return null;
+      }
+    }
+
+    async function classifyUrl(url, t, el) {
+      if (url.startsWith("data:")) {
+        const res = readDataUrl(url);
+        if (!res || !res.ok || typeof res.data !== "string" || typeof res.type !== "string") return "keep";
+        const bytes = base64ToBytes(res.data);
+        if (res.type === "image/svg+xml") {
+          const text = typeof TextDecoder === "function" ? new TextDecoder("utf-8").decode(bytes) : "";
+          return classifySvgText(text, t, parseColor);
+        }
+        const px = await decode(bytes, res.type);
+        return px ? classifyPixels(px.data, px.width, px.height, t) : "keep";
+      }
+      const localPx = trySampleLoadedImg(el, url);
+      if (localPx) return classifyPixels(localPx.data, localPx.width, localPx.height, t);
+      const res = (isSameOriginUrl(url) ? await fetchSameOriginImage(url) : null) || (await fetchImage(url));
       if (!res || !res.ok || typeof res.data !== "string" || typeof res.type !== "string") return "keep";
       const bytes = base64ToBytes(res.data);
       if (res.type === "image/svg+xml") {
@@ -490,7 +582,7 @@
           continue;
         }
         running++;
-        const promise = classifyUrl(job.url, theme).catch(() => "keep");
+        const promise = classifyUrl(job.url, theme, job.el).catch(() => "keep");
         if (verdicts.size >= MAX_VERDICTS) verdicts.delete(verdicts.keys().next().value);
         verdicts.set(job.key, promise);
         promise.then((v) => {

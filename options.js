@@ -62,7 +62,6 @@
 
   const contrastLevelSelect = $("contrastLevelSelect");
   const smartIconsToggle = $("smartIconsToggle");
-  const agentBridgeToggle = $("agentBridgeToggle");
   const settingsStatus = $("settingsStatus");
   const backupStatus = $("backupStatus");
   const exportBtn = $("exportBtn");
@@ -95,7 +94,7 @@
   const STORAGE_KEYS = [
     "darkSites", "siteMeta", "folders", "overrides", "overrideStatus",
     "healthLog", "updateCache", "updateLog", "updatePrefs", "updateAvailableVersion",
-    "contrastLevel", "smartIcons", "agentBridgeEnabled",
+    "contrastLevel", "smartIcons",
   ];
   const SITE_DRAG_MIME = "application/x-dark-inverter-site";
   const LAYOUT_STORAGE_KEY = "dark-inverter:library-layout";
@@ -112,7 +111,6 @@
     updateAvailableVersion: "",
     contrastLevel: "AAA",
     smartIcons: true,
-    agentBridgeEnabled: false,
     version: "",
     view: "library",
     rail: { type: "all", id: null },
@@ -382,7 +380,6 @@
     state.updateAvailableVersion = typeof stored.updateAvailableVersion === "string" ? stored.updateAvailableVersion : "";
     state.contrastLevel = matcher.resolveContrastLevel(stored);
     state.smartIcons = stored.smartIcons !== false;
-    state.agentBridgeEnabled = stored.agentBridgeEnabled === true;
     try {
       state.version = chrome.runtime.getManifest().version;
     } catch {
@@ -3422,9 +3419,6 @@
     const smartOn = state.smartIcons !== false;
     smartIconsToggle.classList.toggle("on", smartOn);
     smartIconsToggle.setAttribute("aria-checked", smartOn ? "true" : "false");
-    const bridgeOn = state.agentBridgeEnabled === true;
-    agentBridgeToggle.classList.toggle("on", bridgeOn);
-    agentBridgeToggle.setAttribute("aria-checked", bridgeOn ? "true" : "false");
   }
 
   // ---- Updates view --------------------------------------------------------------------------------
@@ -3449,7 +3443,19 @@
   }
 
   function openReleaseUrl(url) {
-    if (!/^https:\/\//i.test(url || "")) return;
+    if (typeof url !== "string") return;
+    try {
+      const parsed = new URL(url);
+      if (
+        parsed.protocol !== "https:" ||
+        parsed.hostname !== "github.com" ||
+        !parsed.pathname.startsWith("/lnguyenhoang42/dark-inverter/")
+      ) {
+        return;
+      }
+    } catch {
+      return;
+    }
     try {
       chrome.tabs.create({ url });
     } catch {
@@ -3872,21 +3878,6 @@
         state.smartIcons = next;
         renderSettings();
         showSettingsStatus(next ? "Smart icon inversion is on." : "Smart icon inversion is off.");
-      } catch (err) {
-        showSettingsStatus(`Could not save: ${(err && err.message) || err}`, true);
-      }
-    });
-    agentBridgeToggle.addEventListener("click", async () => {
-      const next = !state.agentBridgeEnabled;
-      try {
-        await chrome.storage.local.set({ agentBridgeEnabled: next });
-        state.agentBridgeEnabled = next;
-        renderSettings();
-        showSettingsStatus(
-          next
-            ? "Page testing bridge is on — page scripts can use it on this browser."
-            : "Page testing bridge is off."
-        );
       } catch (err) {
         showSettingsStatus(`Could not save: ${(err && err.message) || err}`, true);
       }
