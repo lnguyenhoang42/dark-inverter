@@ -111,7 +111,14 @@
     }
     contrastValueEl.textContent = formatContrastReadout(level);
     if (ratio > 0) {
-      contrastSlider.value = String(Math.min(18, Math.max(3, ratio)));
+      const sliderVal = Math.min(18, Math.max(3, ratio));
+      // Thumb center along the full track: 8px thumb inset + (width - 16px) * fraction.
+      const frac = (sliderVal - 3) / 15;
+      contrastSlider.value = String(sliderVal);
+      contrastSlider.style.setProperty(
+        "--slider-fill",
+        `calc(${(frac * 100).toFixed(4)}% + ${(8 * (1 - 2 * frac)).toFixed(4)}px)`
+      );
     }
     contrastLabel.textContent = activeSiteMatched ? "Clarity (this site)" : "Clarity (global)";
     contrastResetBtn.hidden = !(activeSiteMatched && isSiteOverride);

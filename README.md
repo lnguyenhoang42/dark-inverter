@@ -9,6 +9,10 @@ Switch any site's theme cleanly with one click — powered by a semantic **Dynam
 
 ---
 
+## What's new in 2.3.2
+
+- **Popup clarity slider markers:** AA and AAA threshold lines and labels now sit inside the clarity slider track.
+
 ## What's new in 2.3.1
 
 - **Removed the page testing bridge:** the Options toggle, stored preference, and page-facing `dark-inverter:command` event are gone. Overrides are managed from the element picker and Options only.
