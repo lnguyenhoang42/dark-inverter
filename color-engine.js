@@ -100,6 +100,10 @@
 
   const SKIP_AT_RULES_RE =
     /^@(?:font-face|keyframes|-webkit-keyframes|charset|import|namespace|page|property|counter-style)\b/i;
+  const FULL_RECURSE_AT_RULES_RE =
+    /^@(?:media|supports|container|layer|scope|starting-style|document)\b/i;
+  const FULL_SKIP_BLOCK_AT_RULES_RE =
+    /^@(?:font-face|keyframes|-webkit-keyframes|-moz-keyframes|-o-keyframes|page|property|counter-style|font-palette-values|viewport|-ms-viewport|font-feature-values|color-profile)\b/i;
 
   const MAX_PRELUDE_LENGTH = 2048;
   const DARK_CANVAS_RGB = { r: 19, g: 19, b: 19, a: 1 };
@@ -1247,6 +1251,100 @@
     return walkRuleBody(clean, 0, clean.length, false);
   }
 
+  /**
+   * Full-CSS counterpart to transformCssText: keeps every rule/declaration (and non-color parts of
+   * shorthands) while appending transformed color declarations. Used when the engine replaces an
+   * original document stylesheet with a constructed adopted sheet, so disabling the source loses nothing.
+   */
+  function transformCssTextFull(cssText, targetTheme, opts) {
+    if (typeof cssText !== "string" || !cssText.trim()) return "";
+    const clean = stripCssComments(cssText);
+
+    function findBlockEnd(openIdx, endIdx) {
+      let i = openIdx + 1;
+      let depth = 1;
+      let quote = "";
+      while (i < endIdx && depth > 0) {
+        const ch = clean[i];
+        if (ch === "\\" && i + 1 < endIdx) { i += 2; continue; }
+        if (quote) {
+          if (ch === quote) quote = "";
+          i++;
+          continue;
+        }
+        if (ch === '"' || ch === "'") { quote = ch; i++; continue; }
+        if (ch === "{") depth++;
+        else if (ch === "}") depth--;
+        i++;
+      }
+      return depth === 0 ? i - 1 : i;
+    }
+
+    function walk(startIdx, endIdx, insideStyleRule) {
+      const out = [];
+      let i = startIdx;
+      while (i < endIdx) {
+        while (i < endIdx && /\s/.test(clean[i])) i++;
+        if (i >= endIdx) break;
+        const itemStart = i;
+        let quote = "";
+        let paren = 0;
+        while (i < endIdx) {
+          const ch = clean[i];
+          if (ch === "\\" && i + 1 < endIdx) { i += 2; continue; }
+          if (quote) {
+            if (ch === quote) quote = "";
+            i++;
+            continue;
+          }
+          if (ch === '"' || ch === "'") { quote = ch; i++; continue; }
+          if (ch === "(") { paren++; i++; continue; }
+          if (ch === ")") { paren = Math.max(0, paren - 1); i++; continue; }
+          if ((ch === "{" || ch === ";") && paren === 0) break;
+          i++;
+        }
+        const chunk = clean.slice(itemStart, i).trim();
+        if (i >= endIdx || clean[i] === ";") {
+          if (chunk) {
+            if (insideStyleRule) {
+              const transformed = transformSingleDeclaration(chunk, targetTheme, opts);
+              if (transformed) out.push(`${chunk}; ${transformed}`);
+              else out.push(`${chunk};`);
+            } else {
+              out.push(`${chunk};`);
+            }
+          }
+          if (i < endIdx && clean[i] === ";") i++;
+          continue;
+        }
+        // Block rule/at-rule. `i` points at `{`.
+        const blockEnd = findBlockEnd(i, endIdx);
+        const rawRule = clean.slice(itemStart, blockEnd + 1).trim();
+        if (!chunk) {
+          i = blockEnd + 1;
+          continue;
+        }
+        if (chunk[0] === "@") {
+          if (FULL_SKIP_BLOCK_AT_RULES_RE.test(chunk) || !FULL_RECURSE_AT_RULES_RE.test(chunk)) {
+            out.push(rawRule);
+          } else {
+            const inner = walk(i + 1, blockEnd, insideStyleRule);
+            out.push(`${chunk} {\n${inner}\n}`);
+          }
+        } else if (VIDEO_PLAYER_SELECTOR_RE.test(chunk)) {
+          out.push(rawRule);
+        } else {
+          const inner = walk(i + 1, blockEnd, true);
+          out.push(`${chunk} { ${inner} }`);
+        }
+        i = blockEnd + 1;
+      }
+      return out.join(insideStyleRule ? " " : "\n");
+    }
+
+    return walk(0, clean.length, false);
+  }
+
   return {
     parseColor,
     formatColor,
@@ -1268,5 +1366,6 @@
     transformValueColors,
     transformCustomProperty,
     transformCssText,
+    transformCssTextFull,
   };
 });

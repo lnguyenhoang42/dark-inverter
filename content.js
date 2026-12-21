@@ -360,6 +360,11 @@
   }
 
   function ensureOverrideStyle() {
+    const css = buildDocumentOverrideCss();
+    if (dynamicEngine && typeof dynamicEngine.setAuxiliaryStyle === "function") {
+      dynamicEngine.setAuxiliaryStyle("override", css);
+      return;
+    }
     if (overrideStyleEl && overrideStyleEl.isConnected) return;
     // document.head can still be null at document_start — fall back to <html>
     const container = document.head || document.documentElement;
@@ -367,7 +372,7 @@
     if (!overrideStyleEl) {
       overrideStyleEl = document.createElement("style");
       overrideStyleEl.setAttribute("data-dark-inverter-override-style", "1");
-      overrideStyleEl.textContent = buildDocumentOverrideCss();
+      overrideStyleEl.textContent = css;
     }
     container.appendChild(overrideStyleEl);
   }
@@ -377,6 +382,10 @@
     const css = siteFixesApi && currentSiteFixes ? siteFixesApi.buildSiteFixCss(currentSiteFixes) : "";
     if (!css) {
       removeSiteFixStyle();
+      return;
+    }
+    if (dynamicEngine && typeof dynamicEngine.setAuxiliaryStyle === "function") {
+      dynamicEngine.setAuxiliaryStyle("fixes", css);
       return;
     }
     const container = document.head || document.documentElement;
@@ -390,6 +399,9 @@
   }
 
   function removeSiteFixStyle() {
+    if (dynamicEngine && typeof dynamicEngine.setAuxiliaryStyle === "function") {
+      dynamicEngine.setAuxiliaryStyle("fixes", "");
+    }
     if (siteFixStyleEl) {
       siteFixStyleEl.remove();
       siteFixStyleEl = null;
@@ -397,6 +409,9 @@
   }
 
   function removeOverrideStyle() {
+    if (dynamicEngine && typeof dynamicEngine.setAuxiliaryStyle === "function") {
+      dynamicEngine.setAuxiliaryStyle("override", "");
+    }
     if (overrideStyleEl) {
       overrideStyleEl.remove();
       overrideStyleEl = null;

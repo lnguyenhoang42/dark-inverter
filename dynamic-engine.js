@@ -178,8 +178,11 @@
     let sheetTextContrast = 7;
     let runId = 0;
 
-    let baseStyleEl = null;
-    const processedSources = new Map(); // source Node -> { raw, href, loaded, inFlightHref, styleEl }
+    let baseSheet = null;
+    let baseCss = "";
+    const processedSources = new Map(); // source Node -> { raw, href, loaded, inFlightHref, styleEl (shadow), sheet (document) }
+    const auxSheets = new Map(); // name -> { sheet, css } (document-level extension CSS: site fixes, overrides)
+    const AUX_ORDER = ["fixes", "override"];
     const injectedShadowStyles = new Set(); // <style> inside shadow roots
     const savedInlineProps = new Map(); // Element -> Map<prop, { hadVal, value, priority }>
     const savedContrastColors = new Map(); // Element -> { hadColor, value, priority }
@@ -325,7 +328,6 @@
       const prevPreload = htmlEl ? htmlEl.getAttribute("data-dark-inverter-preload") : null;
       const prevDyn = htmlEl ? htmlEl.getAttribute("data-dark-inverter-dynamic") : null;
       const ownStyles = [];
-      if (baseStyleEl) ownStyles.push(baseStyleEl);
       for (const entry of processedSources.values()) {
         if (entry && entry.styleEl) ownStyles.push(entry.styleEl);
       }
@@ -381,19 +383,100 @@
       return d.head || d.documentElement;
     }
 
+    function canAdoptDocument() {
+      try {
+        return typeof CSSStyleSheet === "function" && d && "adoptedStyleSheets" in d;
+      } catch {
+        return false;
+      }
+    }
+
     function ensureBaseStyle() {
-      const container = getHostContainer();
-      if (!container) return;
-      if (!baseStyleEl) {
-        baseStyleEl = d.createElement("style");
-        baseStyleEl.setAttribute("data-dark-inverter-dynamic-base", "1");
-        if (container.firstChild && typeof container.insertBefore === "function") {
-          container.insertBefore(baseStyleEl, container.firstChild);
-        } else {
-          container.appendChild(baseStyleEl);
+      const css = buildBaseDynamicCSS(targetTheme);
+      baseCss = css;
+      if (css && canAdoptDocument()) {
+        if (!baseSheet) {
+          try {
+            baseSheet = new CSSStyleSheet();
+            ownSheets.add(baseSheet);
+          } catch {
+            baseSheet = null;
+          }
+        }
+        if (baseSheet) {
+          try {
+            baseSheet.replaceSync(css);
+          } catch {
+            // Keep going; adopted list sync still runs
+          }
         }
       }
-      baseStyleEl.textContent = buildBaseDynamicCSS(targetTheme);
+      syncDocumentAdoptedSheets();
+    }
+
+    /** Extension-owned document CSS managed outside the page's stylesheet order (site fixes, overrides). */
+    function setAuxiliaryStyle(name, css) {
+      if (!name) return;
+      if (!css) {
+        if (auxSheets.delete(name)) syncDocumentAdoptedSheets();
+        return;
+      }
+      let rec = auxSheets.get(name);
+      if (!rec) {
+        if (!canAdoptDocument()) return;
+        try {
+          const sheet = new CSSStyleSheet();
+          ownSheets.add(sheet);
+          rec = { sheet, css: "" };
+          auxSheets.set(name, rec);
+        } catch {
+          return;
+        }
+      }
+      if (rec.css !== css) {
+        try {
+          rec.sheet.replaceSync(css);
+        } catch {
+          return;
+        }
+        rec.css = css;
+      }
+      syncDocumentAdoptedSheets();
+    }
+
+    function getAuxSheets() {
+      const out = [];
+      for (const name of AUX_ORDER) {
+        const rec = auxSheets.get(name);
+        if (rec) out.push(rec.sheet);
+      }
+      for (const [name, rec] of auxSheets) {
+        if (!AUX_ORDER.includes(name)) out.push(rec.sheet);
+      }
+      return out;
+    }
+
+    function sameSheetList(a, b) {
+      if (!a || !b || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+      }
+      return true;
+    }
+
+    function getOrderedDocumentSourceSheets() {
+      const out = [];
+      let nodes;
+      try {
+        nodes = d.querySelectorAll('style, link[rel~="stylesheet"]');
+      } catch {
+        nodes = [];
+      }
+      for (const node of nodes) {
+        const entry = processedSources.get(node);
+        if (entry && entry.sheet) out.push(entry.sheet);
+      }
+      return out;
     }
 
     // Cross-origin stylesheets are fetched, transformed, and injected inside background.js
@@ -421,56 +504,205 @@
       processedSources.set(sourceNode, existing);
     }
 
+    function getSourceMedia(node) {
+      try {
+        const media = node && node.media !== undefined
+          ? String(node.media)
+          : (node && typeof node.getAttribute === "function" ? node.getAttribute("media") || "" : "");
+        const trimmed = media.trim();
+        if (!trimmed || trimmed.toLowerCase() === "all") return "";
+        return trimmed;
+      } catch {
+        return "";
+      }
+    }
+
+    function wrapMediaCss(css, media) {
+      if (!css || !media) return css;
+      return `@media ${media} {\n${css}\n}`;
+    }
+
+    function transformDocumentSource(raw, sourceNode) {
+      const media = getSourceMedia(sourceNode);
+      let full = "";
+      if (typeof colorEngine.transformCssTextFull === "function") {
+        full = colorEngine.transformCssTextFull(raw, targetTheme, cssOpts());
+      }
+      // Constructable stylesheets reject @import; keep the source sheet enabled and use the overlay
+      // transform for that rare source so imported layout rules stay in effect.
+      if (!full || /@import\b/i.test(full)) {
+        return {
+          css: wrapMediaCss(colorEngine.transformCssText(raw, targetTheme, cssOpts()), media),
+          replaceSource: false,
+          media,
+          raw,
+        };
+      }
+      return { css: wrapMediaCss(full, media), replaceSource: true, media, raw };
+    }
+
+    function disableSourceSheet(sourceNode, entry) {
+      let sheet = null;
+      try {
+        sheet = sourceNode && sourceNode.sheet ? sourceNode.sheet : null;
+      } catch {
+        sheet = null;
+      }
+      if (!sheet) return;
+      try {
+        if (entry.sourceSheetDisabled) {
+          // React (and CSS-in-JS) can replace a <style> element's sheet by rewriting its textContent.
+          // Keep the replacement disabled too, or the authored light rules would override our copy.
+          if (!sheet.disabled) sheet.disabled = true;
+          return;
+        }
+        if (sheet.disabled) {
+          entry.sourceSheetWasDisabled = true;
+          return;
+        }
+        entry.sourceSheetDisabled = true;
+        entry.sourceSheetWasDisabled = false;
+        sheet.disabled = true;
+      } catch {
+        // Ignore
+      }
+    }
+
+    function restoreSourceSheet(sourceNode, entry) {
+      if (!entry || !entry.sourceSheetDisabled) return;
+      try {
+        const sheet = sourceNode && sourceNode.sheet ? sourceNode.sheet : null;
+        if (sheet) sheet.disabled = Boolean(entry.sourceSheetWasDisabled);
+      } catch {
+        // Ignore
+      }
+      entry.sourceSheetDisabled = false;
+      entry.sourceSheetWasDisabled = false;
+    }
+
     /**
-     * Inserts each rewritten <style> immediately after its source element so CSS cascade order
-     * between site stylesheets (e.g. Sheet B setting background: transparent after Sheet A) is preserved.
+     * Document-level transformed CSS lives in constructed adopted stylesheets: no <style> node is
+     * inserted into <head> or <body>, so full-document React hydration never sees extra nodes.
+     * The original readable source sheet is disabled through CSSOM (not an attribute) and replaced by
+     * a full-CSS transformed copy ordered with the other document sources. Shadow roots keep their
+     * existing DOM <style> copies (their adopted sheets are managed separately).
      */
-    function upsertTransformedStyle(sourceNode, transformedCss, fallbackContainer, isShadow) {
+    function upsertTransformedStyle(sourceNode, transformedCss, fallbackContainer, isShadow, options) {
       const existing = processedSources.get(sourceNode) || {};
       if (existing.injectedHandle) {
         queueRemoveExternalCss(existing.injectedHandle);
         delete existing.injectedHandle;
       }
-      if (!transformedCss) {
-        if (existing.styleEl) {
-          existing.styleEl.remove();
-          injectedShadowStyles.delete(existing.styleEl);
+      if (isShadow) {
+        if (!transformedCss) {
+          if (existing.styleEl) {
+            existing.styleEl.remove();
+            injectedShadowStyles.delete(existing.styleEl);
+          }
+          existing.transformedCss = "";
+          existing.styleEl = null;
+          processedSources.set(sourceNode, existing);
+          return;
         }
-        existing.transformedCss = "";
-        existing.styleEl = null;
+        let styleEl = existing.styleEl;
+        const isNew = !styleEl;
+        if (!styleEl) {
+          styleEl = d.createElement("style");
+          styleEl.setAttribute("data-dark-inverter-dynamic", "1");
+          injectedShadowStyles.add(styleEl);
+        }
+        if (styleEl.textContent !== transformedCss) styleEl.textContent = transformedCss;
+        if (isNew || !styleEl.parentNode) {
+          if (
+            sourceNode &&
+            sourceNode.nodeType === 1 &&
+            sourceNode.parentNode &&
+            typeof sourceNode.parentNode.insertBefore === "function"
+          ) {
+            sourceNode.parentNode.insertBefore(styleEl, sourceNode.nextSibling || null);
+          } else if (fallbackContainer) {
+            fallbackContainer.appendChild(styleEl);
+          }
+        }
+        existing.transformedCss = transformedCss;
+        existing.styleEl = styleEl;
         processedSources.set(sourceNode, existing);
         return;
       }
 
-      let styleEl = existing.styleEl;
-      const isNew = !styleEl;
-      if (!styleEl) {
-        styleEl = d.createElement("style");
-        styleEl.setAttribute("data-dark-inverter-dynamic", "1");
-        if (isShadow) injectedShadowStyles.add(styleEl);
+      // Document source: constructed adopted stylesheet replacing the readable source.
+      if (!transformedCss) {
+        existing.sheet = null;
+        existing.transformedCss = "";
+        existing.replaceSource = false;
+        existing.media = "";
+        restoreSourceSheet(sourceNode, existing);
+        processedSources.set(sourceNode, existing);
+        syncDocumentAdoptedSheets();
+        return;
       }
 
-      if (styleEl.textContent !== transformedCss) {
-        styleEl.textContent = transformedCss;
-      }
-
-      // Only insert on creation or if detached — keep positioned immediately after sourceNode
-      if (isNew || !styleEl.parentNode) {
-        if (
-          sourceNode &&
-          sourceNode.nodeType === 1 &&
-          sourceNode.parentNode &&
-          typeof sourceNode.parentNode.insertBefore === "function"
-        ) {
-          sourceNode.parentNode.insertBefore(styleEl, sourceNode.nextSibling || null);
-        } else if (fallbackContainer) {
-          fallbackContainer.appendChild(styleEl);
+      let replaceSource = !options || options.replaceSource !== false;
+      let css = transformedCss;
+      let sheet = existing.sheet;
+      if (!sheet) {
+        try {
+          sheet = new CSSStyleSheet();
+          ownSheets.add(sheet);
+        } catch {
+          sheet = null;
         }
       }
+      let applied = false;
+      if (sheet) {
+        try {
+          sheet.replaceSync(css);
+          applied = true;
+        } catch {
+          applied = false;
+        }
+      }
+      if (!applied && options && options.raw) {
+        const overlay = wrapMediaCss(
+          colorEngine.transformCssText(options.raw, targetTheme, cssOpts()),
+          options.media || ""
+        );
+        if (overlay && overlay !== css && sheet) {
+          try {
+            sheet.replaceSync(overlay);
+            css = overlay;
+            replaceSource = false;
+            applied = true;
+          } catch {
+            applied = false;
+          }
+        }
+      }
+      if (!applied || !sheet) {
+        existing.sheet = null;
+        existing.transformedCss = "";
+        existing.replaceSource = false;
+        existing.media = options && options.media ? options.media : "";
+        restoreSourceSheet(sourceNode, existing);
+        processedSources.set(sourceNode, existing);
+        syncDocumentAdoptedSheets();
+        return;
+      }
 
-      existing.transformedCss = transformedCss;
-      existing.styleEl = styleEl;
+      existing.sheet = sheet;
+      existing.transformedCss = css;
+      existing.replaceSource = replaceSource;
+      existing.media = options && options.media ? options.media : "";
+      if (replaceSource) {
+        disableSourceSheet(sourceNode, existing);
+        // A source the page had already disabled must stay disabled after replacement.
+        try { sheet.disabled = Boolean(existing.sourceSheetWasDisabled); } catch {}
+      } else {
+        restoreSourceSheet(sourceNode, existing);
+        try { sheet.disabled = false; } catch {}
+      }
       processedSources.set(sourceNode, existing);
+      syncDocumentAdoptedSheets();
     }
 
     function serializeRulesWithImports(rules, visitedSheets = new Set()) {
@@ -480,11 +712,21 @@
           visitedSheets.add(rule.styleSheet);
           try {
             if (rule.styleSheet.cssRules) {
-              out.push(serializeRulesWithImports(rule.styleSheet.cssRules, visitedSheets));
-              continue;
+              let inner = serializeRulesWithImports(rule.styleSheet.cssRules, visitedSheets);
+              if (inner) {
+                const media = rule.media && typeof rule.media.mediaText === "string" ? rule.media.mediaText.trim() : "";
+                if (media && media.toLowerCase() !== "all") inner = `@media ${media} {\n${inner}\n}`;
+                const supports = typeof rule.supportsText === "string" ? rule.supportsText.trim() : "";
+                if (supports) inner = `@supports ${supports} {\n${inner}\n}`;
+                if (typeof rule.layerName === "string") {
+                  inner = `@layer${rule.layerName ? " " + rule.layerName : ""} {\n${inner}\n}`;
+                }
+                out.push(inner);
+                continue;
+              }
             }
           } catch {
-            // Cross-origin @import — skip safely
+            // Cross-origin @import — keep its rule text so callers can detect the unreadable import
           }
         }
         if (rule && typeof rule.cssText === "string") {
@@ -543,6 +785,8 @@
           queueRemoveExternalCss(entry.injectedHandle);
           delete entry.injectedHandle;
         }
+        if (entry && entry.sheet) entry.sheet = null;
+        if (entry) restoreSourceSheet(src, entry);
         processedSources.delete(src);
       }
       for (const el of Array.from(savedInlineProps.keys())) {
@@ -608,7 +852,100 @@
       }
     }
 
+    function ensureAdoptedOverride(src) {
+      let rec = adoptedOverrides.get(src);
+      const sig = adoptedSheetSig(src);
+      if (!rec || rec.sig !== sig) {
+        let css = "";
+        try {
+          css = src.cssRules
+            ? colorEngine.transformCssText(serializeRulesWithImports(src.cssRules), targetTheme, cssOpts())
+            : "";
+        } catch {
+          css = "";
+        }
+        let override = rec ? rec.override : null;
+        try {
+          if (css) {
+            if (!override) {
+              override = new CSSStyleSheet();
+              ownSheets.add(override);
+            }
+            override.replaceSync(css);
+          } else if (override) {
+            override.replaceSync("");
+          }
+        } catch {
+          override = null;
+        }
+        rec = { sig, override };
+        adoptedOverrides.set(src, rec);
+      }
+      return rec;
+    }
+
+    /**
+     * Builds the desired document.adoptedStyleSheets list:
+     *   [base?] [document source copies in tree order] [auxiliary fixes/override] [page adopted sources + overrides]
+     * When allowCreate is false, reports stale page overrides without mutating anything.
+     */
+    function buildDocumentAdoptedList(allowCreate) {
+      const current = readAdoptedList(d);
+      if (!current) return null;
+      const pageList = current.filter((sheet) => !ownSheets.has(sheet));
+      const activeTheme = active && targetTheme !== "skip";
+      const next = [];
+      if (activeTheme) {
+        if (baseSheet && baseCss) next.push(baseSheet);
+        for (const sheet of getOrderedDocumentSourceSheets()) next.push(sheet);
+      }
+      for (const sheet of getAuxSheets()) next.push(sheet);
+      if (activeTheme) {
+        for (const src of pageList) {
+          next.push(src);
+          if (allowCreate) {
+            const rec = ensureAdoptedOverride(src);
+            if (rec.override) next.push(rec.override);
+          } else {
+            const rec = adoptedOverrides.get(src);
+            const sig = adoptedSheetSig(src);
+            if (!rec || rec.sig !== sig) return { list: null, stale: true };
+            if (rec.override) next.push(rec.override);
+          }
+        }
+      } else {
+        for (const src of pageList) next.push(src);
+      }
+      return { list: next, stale: false };
+    }
+
+    function syncDocumentAdoptedSheets() {
+      if (!canAdoptDocument()) return;
+      const current = readAdoptedList(d);
+      if (!current) return;
+      const built = buildDocumentAdoptedList(true);
+      if (!built || !built.list) return;
+      if (sameSheetList(built.list, current)) return;
+      try {
+        d.adoptedStyleSheets = built.list;
+        adoptedRoots.add(d);
+      } catch {
+        // Document rejected the list — leave the page untouched
+      }
+    }
+
+    function documentAdoptedNeedsUpdate() {
+      if (!canAdoptDocument()) return false;
+      const current = readAdoptedList(d);
+      if (!current) return false;
+      const built = buildDocumentAdoptedList(false);
+      if (!built) return false;
+      if (built.stale || !built.list) return true;
+      return !sameSheetList(built.list, current);
+    }
+
     function adoptedNeedsUpdate(root) {
+      if (root === d) return documentAdoptedNeedsUpdate();
       const list = readAdoptedList(root);
       if (!list) return false;
       for (let i = 0; i < list.length; i++) {
@@ -622,6 +959,10 @@
     }
 
     function processAdoptedSheets(root) {
+      if (root === d) {
+        syncDocumentAdoptedSheets();
+        return;
+      }
       if (targetTheme === "skip" || typeof CSSStyleSheet !== "function") return;
       const list = readAdoptedList(root);
       if (!list || list.length === 0) return;
@@ -629,38 +970,10 @@
       for (const src of list) {
         if (ownSheets.has(src)) continue; // re-inserted below, right after its source
         next.push(src);
-        let rec = adoptedOverrides.get(src);
-        const sig = adoptedSheetSig(src);
-        if (!rec || rec.sig !== sig) {
-          let css = "";
-          try {
-            css = src.cssRules
-              ? colorEngine.transformCssText(serializeRulesWithImports(src.cssRules), targetTheme, cssOpts())
-              : "";
-          } catch {
-            css = "";
-          }
-          let override = rec ? rec.override : null;
-          try {
-            if (css) {
-              if (!override) {
-                override = new CSSStyleSheet();
-                ownSheets.add(override);
-              }
-              override.replaceSync(css);
-            } else if (override) {
-              override.replaceSync("");
-            }
-          } catch {
-            override = null;
-          }
-          rec = { sig, override };
-          adoptedOverrides.set(src, rec);
-        }
+        const rec = ensureAdoptedOverride(src);
         if (rec.override) next.push(rec.override);
       }
-      const same = next.length === list.length && next.every((sheet, i) => sheet === list[i]);
-      if (same) return;
+      if (sameSheetList(next, list)) return;
       try {
         root.adoptedStyleSheets = next;
         adoptedRoots.add(root);
@@ -670,11 +983,22 @@
     }
 
     function removeAdoptedOverrides() {
-      for (const root of adoptedRoots) {
+      for (const root of Array.from(adoptedRoots)) {
+        if (root === d) continue;
         const list = readAdoptedList(root);
         if (!list) continue;
         try {
-          root.adoptedStyleSheets = list.filter((sheet) => !ownSheets.has(sheet));
+          const filtered = list.filter((sheet) => !ownSheets.has(sheet));
+          if (filtered.length !== list.length) root.adoptedStyleSheets = filtered;
+        } catch {
+          // Ignore
+        }
+      }
+      const docList = readAdoptedList(d);
+      if (docList) {
+        try {
+          const filtered = docList.filter((sheet) => !ownSheets.has(sheet));
+          if (filtered.length !== docList.length) d.adoptedStyleSheets = filtered;
         } catch {
           // Ignore
         }
@@ -696,22 +1020,29 @@
         if (isOwnStyle(s)) continue;
         const sig = styleSignature(s);
         const text = s.textContent || "";
+        const media = isShadow ? "" : getSourceMedia(s);
         const prev = processedSources.get(s);
         // Unchanged text (exact) and unchanged CSSOM rule count: nothing to do
-        if (prev && prev.raw !== undefined && prev.sig === sig && prev.text === text) continue;
+        if (prev && prev.raw !== undefined && prev.sig === sig && prev.text === text && (prev.media || "") === media) continue;
         const raw = readStyleElementCss(s);
-        if (prev && prev.raw === raw) {
+        if (prev && prev.raw === raw && (prev.media || "") === media) {
           prev.sig = sig;
           prev.text = text;
           continue;
         }
-        const transformed = colorEngine.transformCssText(raw, targetTheme, cssOpts());
-        upsertTransformedStyle(s, transformed, fallbackContainer, isShadow);
+        if (isShadow) {
+          const transformed = colorEngine.transformCssText(raw, targetTheme, cssOpts());
+          upsertTransformedStyle(s, transformed, fallbackContainer, true);
+        } else {
+          const result = transformDocumentSource(raw, s);
+          upsertTransformedStyle(s, result.css, fallbackContainer, false, result);
+        }
         const entry = processedSources.get(s);
         if (entry) {
           entry.raw = raw;
           entry.sig = sig;
           entry.text = text;
+          entry.media = media;
         }
       }
 
@@ -722,18 +1053,25 @@
         if (myRunId !== runId || !active) return;
         const href = link.href || link.getAttribute("href") || "";
         if (!href) continue;
+        const media = isShadow ? "" : getSourceMedia(link);
 
         const prev = processedSources.get(link) || {};
-        if (prev.href === href && (prev.loaded || prev.inFlightHref === href)) continue;
+        if (prev.href === href && (prev.media || "") === media && (prev.loaded || prev.inFlightHref === href)) continue;
 
         const access = inspectSheetAccess(link);
         if (access.state === "readable") {
-          const transformed = colorEngine.transformCssText(access.css, targetTheme, cssOpts());
-          upsertTransformedStyle(link, transformed, fallbackContainer, isShadow);
+          if (isShadow) {
+            const transformed = colorEngine.transformCssText(access.css, targetTheme, cssOpts());
+            upsertTransformedStyle(link, transformed, fallbackContainer, true);
+          } else {
+            const result = transformDocumentSource(access.css, link);
+            upsertTransformedStyle(link, result.css, fallbackContainer, false, result);
+          }
           const entry = processedSources.get(link) || {};
           entry.href = href;
           entry.loaded = true;
           entry.inFlightHref = null;
+          entry.media = media;
           processedSources.set(link, entry);
         } else if (access.state === "pending") {
           // Stylesheet still downloading (same-origin or cross-origin) — wait for native load so
@@ -810,6 +1148,7 @@
       // 3. Adopted stylesheets (document.adoptedStyleSheets and shadow roots)
       if (myRunId !== runId || !active) return;
       processAdoptedSheets(root);
+      if (!isShadow) syncDocumentAdoptedSheets();
     }
 
     /**
@@ -830,6 +1169,31 @@
         }
         if (src.tagName === "STYLE" && entry && entry.sig !== undefined && styleSignature(src) !== entry.sig) {
           dirtyRoots.add(typeof src.getRootNode === "function" ? src.getRootNode() : d);
+        }
+        if (entry && entry.sheet && src !== d) {
+          let rootNode = d;
+          try {
+            rootNode = typeof src.getRootNode === "function" ? src.getRootNode() : d;
+          } catch {
+            rootNode = d;
+          }
+          if (rootNode === d) {
+            if ((entry.media || "") !== getSourceMedia(src)) dirtyRoots.add(d);
+            if (entry.replaceSource && src.sheet) {
+              if (!src.sheet.disabled && entry.sourceSheetDisabled) {
+                // The page (or CSS-in-JS) replaced/re-enabled the source sheet; keep the original
+                // hidden so the full transformed copy remains the single active stylesheet.
+                try { src.sheet.disabled = true; } catch {}
+                dirtyRoots.add(d);
+              } else if (entry.sourceSheetWasDisabled && !src.sheet.disabled) {
+                entry.sourceSheetWasDisabled = false;
+                entry.sourceSheetDisabled = true;
+                try { src.sheet.disabled = true; } catch {}
+                if (entry.sheet) { try { entry.sheet.disabled = false; } catch {} }
+                dirtyRoots.add(d);
+              }
+            }
+          }
         }
       }
       if (adoptedNeedsUpdate(d)) dirtyRoots.add(d);
@@ -1374,6 +1738,14 @@
           cs = null;
         }
         if (cs) {
+          const hasBgImage = Boolean(cs.backgroundImage && cs.backgroundImage !== "none");
+          // Text sits over a photo painted on this element (even when the element also paints an opaque
+          // background-color, e.g. body's forced dark canvas under a bright wiki wallpaper), or over any
+          // page-level body/html background layer: contrast against the pixels is unknowable, so leave it
+          // alone. Cards with their own opaque background break out above before reaching body.
+          if (hasBgImage && (isRootEl || cs.backgroundImage.indexOf("url(") !== -1)) {
+            return null;
+          }
           const parsed = colorEngine.parseColor(cs.backgroundColor);
           if (parsed && parsed.a > 0) {
             if (parsed.a >= 0.99) {
@@ -1392,8 +1764,8 @@
               break;
             }
           }
-          // Skip auto-contrast only when text sits directly over a photo/gradient without an opaque card behind it
-          if (cs.backgroundImage && cs.backgroundImage !== "none") {
+          // Skip auto-contrast only when text sits directly over a gradient without an opaque card behind it
+          if (hasBgImage) {
             return null;
           }
         }
@@ -1835,19 +2207,26 @@
       }
     }
 
-    /** Removes every rewritten <style> (document and shadow roots) while keeping source bookkeeping. */
+    /** Removes every rewritten <style>/adopted source copy while keeping source bookkeeping. */
     function removeTransformedStyles() {
-      for (const entry of processedSources.values()) {
-        if (entry && entry.styleEl) {
+      for (const [src, entry] of processedSources.entries()) {
+        if (!entry) continue;
+        if (entry.styleEl) {
           entry.styleEl.remove();
           injectedShadowStyles.delete(entry.styleEl);
           entry.styleEl = null;
           entry.transformedCss = "";
         }
-        if (entry && entry.injectedHandle) {
+        if (entry.sheet) {
+          entry.sheet = null;
+          entry.transformedCss = "";
+          entry.replaceSource = false;
+        }
+        if (entry.injectedHandle) {
           queueRemoveExternalCss(entry.injectedHandle);
           delete entry.injectedHandle;
         }
+        restoreSourceSheet(src, entry);
       }
       for (const st of injectedShadowStyles) st.remove();
       injectedShadowStyles.clear();
@@ -1875,9 +2254,9 @@
       if (d.documentElement) {
         d.documentElement.setAttribute("data-dark-inverter-dynamic", targetTheme);
       }
-      ensureBaseStyle();
       removeTransformedStyles();
       removeAdoptedOverrides();
+      ensureBaseStyle();
       invalidateProcessedSources();
       restoreContrastFixes();
       restoreInlineStyles();
@@ -2018,22 +2397,16 @@
       if (d.documentElement) {
         d.documentElement.removeAttribute("data-dark-inverter-dynamic");
       }
-      if (baseStyleEl) {
-        baseStyleEl.remove();
-        baseStyleEl = null;
-      }
-      for (const entry of processedSources.values()) {
-        if (entry && entry.styleEl) entry.styleEl.remove();
-        if (entry && entry.injectedHandle) queueRemoveExternalCss(entry.injectedHandle);
-      }
+      baseSheet = null;
+      baseCss = "";
+      removeTransformedStyles();
       processedSources.clear();
-      for (const s of injectedShadowStyles) {
-        s.remove();
-      }
       injectedShadowStyles.clear();
       svgRuleRoots = new WeakSet();
       trackedShadowRoots.clear();
       removeAdoptedOverrides();
+      // Site-fix CSS can still be needed by Invert mode; aux sheets survive engine.disable().
+      syncDocumentAdoptedSheets();
       restoreContrastFixes();
       restoreInlineStyles();
       restoreSvgAttributes();
@@ -2047,6 +2420,7 @@
       isOwnStyleState,
       isProtectedElement,
       setSiteFixes,
+      setAuxiliaryStyle,
       processShadowRoot,
       runAutoContrast,
       restoreContrastFixes,
@@ -2065,7 +2439,7 @@
       const failed = [];
       for (const entry of processedSources.values()) {
         if (!entry) continue;
-        if (entry.styleEl || entry.injectedHandle) rewritten++;
+        if (entry.styleEl || entry.sheet || entry.injectedHandle) rewritten++;
         if (entry.inFlightHref) pending++;
         if (entry.failed && failed.length < 10) failed.push({ href: entry.href || "", error: entry.failed });
       }

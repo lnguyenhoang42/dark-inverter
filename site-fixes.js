@@ -15,6 +15,7 @@
 //   ignoreInline    Dynamic mode: elements whose inline style / SVG color attributes must stay as authored
 //   clearBackgroundImage Dynamic mode: decorative background layers that stay light behind recolored text
 //   clearBackgroundImagePseudo Dynamic mode: decorative pseudo-element background layers that remain light
+//   darkCss         Dynamic mode (dark target): extra CSS appended verbatim (scope selectors to html[data-dark-inverter-dynamic="dark"])
 (function (root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) {
@@ -81,6 +82,24 @@
         ".wds-global-footer__link svg g path",
         'symbol[id^="wds-brand-other"] *',
       ],
+      // Fandom wikis can paint a full-page wiki wallpaper on body (light theme: bright artwork) and drive
+      // the community header/nav/tabs text from --theme-community-header-color (dark navy in light theme).
+      // Native Fandom dark overlays the wallpaper with 70% black and flips that text to white; mirror both so
+      // Dynamic's dark page does not keep a bright wallpaper with dark header text.
+      darkCss: `
+html[data-dark-inverter-dynamic="dark"] body { isolation: isolate !important; }
+html[data-dark-inverter-dynamic="dark"] body::before {
+  content: "" !important;
+  position: fixed !important;
+  inset: 0 !important;
+  background: rgba(0, 0, 0, 0.7) !important;
+  pointer-events: none !important;
+  z-index: -1 !important;
+}
+html[data-dark-inverter-dynamic="dark"] {
+  --theme-community-header-color: #ffffff !important;
+  --theme-community-header-color--hover: #cccccc !important;
+}`,
     },
     {
       // Team Fortress Wiki uses light background images and gradients on its page, article, header,
@@ -111,6 +130,7 @@
     ignoreInline: Object.freeze([]),
     clearBackgroundImage: Object.freeze([]),
     clearBackgroundImagePseudo: Object.freeze([]),
+    darkCss: Object.freeze([]),
   });
 
   /**
@@ -126,6 +146,7 @@
       ignoreInline: [],
       clearBackgroundImage: [],
       clearBackgroundImagePseudo: [],
+      darkCss: [],
     };
     let matched = false;
     for (const fix of SITE_FIXES) {
@@ -148,6 +169,7 @@
       if (fix.ignoreInline) out.ignoreInline.push(...fix.ignoreInline);
       if (fix.clearBackgroundImage) out.clearBackgroundImage.push(...fix.clearBackgroundImage);
       if (fix.clearBackgroundImagePseudo) out.clearBackgroundImagePseudo.push(...fix.clearBackgroundImagePseudo);
+      if (fix.darkCss) out.darkCss.push(fix.darkCss);
     }
     return matched ? out : EMPTY;
   }
@@ -180,6 +202,9 @@
       rules.push(
         `${fixes.clearBackgroundImagePseudo.map((selector) => `html[data-dark-inverter-dynamic="dark"] ${selector}`).join(", ")} { background-image: none !important; }`
       );
+    }
+    if (fixes.darkCss && fixes.darkCss.length > 0) {
+      rules.push(...fixes.darkCss);
     }
     return rules.join("\n");
   }
