@@ -97,7 +97,11 @@
     "contrastLevel", "smartIcons",
   ];
   const SITE_DRAG_MIME = "application/x-dark-inverter-site";
+  const FOLDER_DRAG_MIME = "application/x-dark-inverter-folder";
   const LAYOUT_STORAGE_KEY = "dark-inverter:library-layout";
+  const RAIL_STORAGE_KEY = "dark-inverter:library-rail";
+  const DEFAULT_RAIL = { type: "all", id: null };
+  const SIMPLE_RAIL_TYPES = new Set(["all", "recent", "uncat", "unmatched"]);
 
   const state = {
     sites: [],
@@ -144,6 +148,7 @@
   let storageRefreshTimer = null;
   let updatesMessageTimer = null;
   let draggingSitePattern = null;
+  let draggingFolderId = null;
   const statusFlashTimers = new WeakMap();
 
   // ---- Small helpers -------------------------------------------------------------------------------
@@ -386,7 +391,8 @@
       state.version = state.version || "";
     }
     if (state.rail.type === "folder" && !state.folders.some((f) => f.id === state.rail.id)) {
-      state.rail = { type: "all", id: null };
+      state.rail = { ...DEFAULT_RAIL };
+      saveRailPreference();
     }
     if (state.editingFolderId && !state.folders.some((f) => f.id === state.editingFolderId)) {
       state.editingFolderId = null;
@@ -956,8 +962,35 @@
     return "all";
   }
 
+  function readRailPreference() {
+    try {
+      const raw = localStorage.getItem(RAIL_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      if (parsed.type === "folder") {
+        const id = matcher.normalizeFolderId(parsed.id);
+        return id ? { type: "folder", id } : null;
+      }
+      if (SIMPLE_RAIL_TYPES.has(parsed.type)) return { type: parsed.type, id: null };
+    } catch {
+      // A blocked or malformed preference falls back to the default view.
+    }
+    return null;
+  }
+
+  function saveRailPreference() {
+    try {
+      const value = state.rail.type === "folder" ? { type: "folder", id: state.rail.id } : { type: state.rail.type };
+      localStorage.setItem(RAIL_STORAGE_KEY, JSON.stringify(value));
+    } catch {
+      // A blocked storage API only loses the preference, not the current view.
+    }
+  }
+
   function selectRail(nextRail) {
     state.rail = nextRail;
+    saveRailPreference();
     state.activeTag = null;
     state.editingPattern = null;
     state.movingPattern = null;
@@ -971,7 +1004,9 @@
   }
 
   function clearDropHighlights() {
-    for (const el of document.querySelectorAll(".drop-target")) el.classList.remove("drop-target");
+    for (const el of document.querySelectorAll(".drop-target, .drop-before, .drop-after")) {
+      el.classList.remove("drop-target", "drop-before", "drop-after");
+    }
   }
 
   function configureFolderDropTarget(btn, folderId) {
@@ -1008,11 +1043,77 @@
     });
   }
 
-  function makeRailButton({ label, count, dotClass, flagText, active, focusKeyValue, title, onClick, extraDotClass, dropFolderId }) {
+  function configureFolderDragSource(btn, folderId) {
+    btn.draggable = true;
+    btn.addEventListener("dragstart", (e) => {
+      resetClearAllArm();
+      resetDeleteFolderArm();
+      draggingFolderId = folderId;
+      btn.classList.add("dragging");
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData(FOLDER_DRAG_MIME, folderId);
+        e.dataTransfer.setData("text/plain", folderId);
+      }
+    });
+    btn.addEventListener("dragend", () => {
+      btn.classList.remove("dragging");
+      if (draggingFolderId === folderId) draggingFolderId = null;
+      clearDropHighlights();
+    });
+  }
+
+  function configureFolderReorderTarget(btn, folderId) {
+    const dropPosition = (e) => {
+      const rect = btn.getBoundingClientRect();
+      return e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+    };
+    btn.addEventListener("dragover", (e) => {
+      const carriesFolder =
+        e.dataTransfer && Array.from(e.dataTransfer.types || []).includes(FOLDER_DRAG_MIME);
+      if (!draggingFolderId || !carriesFolder) return;
+      e.preventDefault();
+      if (draggingFolderId === folderId) {
+        e.dataTransfer.dropEffect = "none";
+        btn.classList.remove("drop-before", "drop-after");
+        return;
+      }
+      e.dataTransfer.dropEffect = "move";
+      const position = dropPosition(e);
+      btn.classList.toggle("drop-before", position === "before");
+      btn.classList.toggle("drop-after", position === "after");
+    });
+    btn.addEventListener("dragleave", (e) => {
+      if (!e.relatedTarget || !btn.contains(e.relatedTarget)) {
+        btn.classList.remove("drop-before", "drop-after");
+      }
+    });
+    btn.addEventListener("drop", (e) => {
+      const position = dropPosition(e);
+      btn.classList.remove("drop-before", "drop-after");
+      const carriesFolder =
+        e.dataTransfer && Array.from(e.dataTransfer.types || []).includes(FOLDER_DRAG_MIME);
+      if (!draggingFolderId || !carriesFolder) return;
+      e.preventDefault();
+      const sourceId = draggingFolderId;
+      draggingFolderId = null;
+      clearDropHighlights();
+      if (sourceId !== folderId) reorderFolderByDrop(sourceId, folderId, position);
+    });
+  }
+
+  function makeRailButton({ label, count, dotClass, flagText, active, focusKeyValue, title, onClick, extraDotClass, dropFolderId, folderDragId }) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "rail-item";
     if (active) btn.setAttribute("aria-current", "true");
+    if (folderDragId) {
+      const grip = document.createElement("span");
+      grip.className = "drag-handle rail-drag-handle";
+      grip.setAttribute("aria-hidden", "true");
+      grip.textContent = "⋮⋮";
+      btn.appendChild(grip);
+    }
     if (dotClass) {
       const dot = document.createElement("span");
       dot.className = `dot ${dotClass}${extraDotClass ? ` ${extraDotClass}` : ""}`;
@@ -1040,6 +1141,10 @@
     if (title) btn.title = title;
     btn.addEventListener("click", onClick);
     if (dropFolderId !== undefined) configureFolderDropTarget(btn, dropFolderId);
+    if (folderDragId) {
+      configureFolderDragSource(btn, folderDragId);
+      configureFolderReorderTarget(btn, folderDragId);
+    }
     return btn;
   }
 
@@ -1085,9 +1190,10 @@
           flagText: attention > 0 ? `! ${plural(attention, "problem")}` : "",
           active: state.rail.type === "folder" && state.rail.id === folder.id,
           focusKeyValue: focusKey("rail", "folder", folder.id),
-          title: attention > 0 ? `${attention} need attention` : folder.name,
+          title: `${attention > 0 ? `${attention} need attention · ` : ""}${folder.name} — drag to reorder`,
           onClick: () => selectRail({ type: "folder", id: folder.id }),
           dropFolderId: folder.id,
+          folderDragId: folder.id,
         })
       );
     }
@@ -2769,6 +2875,35 @@
     }
   }
 
+  async function reorderFolderByDrop(sourceId, targetId, position) {
+    if (sourceId === targetId) return;
+    try {
+      const fresh = await loadSitesAndFoldersFresh();
+      const list = fresh.folders.slice();
+      const fromIdx = list.findIndex((f) => f.id === sourceId);
+      const target = list.find((f) => f.id === targetId);
+      if (fromIdx < 0 || !target) return;
+      const [moved] = list.splice(fromIdx, 1);
+      const targetIdx = list.findIndex((f) => f.id === targetId);
+      const insertAt = targetIdx + (position === "after" ? 1 : 0);
+      if (insertAt === fromIdx) return;
+      list.splice(insertAt, 0, moved);
+      const nextFolders = list.map((f, i) => ({ ...f, order: i }));
+      await persistFoldersOnly(nextFolders);
+      state.pendingFocusKey = focusKey("rail", "folder", sourceId);
+      await refreshAll();
+      showLibraryStatus(`Moved folder “${moved.name}” ${position} “${target.name}”.`);
+    } catch (err) {
+      showLibraryStatus(`Could not reorder folders: ${(err && err.message) || err}`, true);
+      reportOptionsHealth({
+        level: "error",
+        code: "options-folder-move",
+        message: "Options could not reorder folders.",
+        hint: "Try again; if it keeps failing, reload this page.",
+      });
+    }
+  }
+
   function resetDeleteFolderArm() {
     if (deleteFolderTimer) {
       clearTimeout(deleteFolderTimer);
@@ -2805,7 +2940,10 @@
       const nextFolders = fresh.folders.filter((f) => f.id !== id).map((f, i) => ({ ...f, order: i }));
       const nextSites = fresh.sites.map((s) => (s.folderId === id ? { ...s, folderId: null } : s));
       await persistSitesAndFolders(nextSites, nextFolders);
-      if (state.rail.type === "folder" && state.rail.id === id) state.rail = { type: "all", id: null };
+      if (state.rail.type === "folder" && state.rail.id === id) {
+        state.rail = { ...DEFAULT_RAIL };
+        saveRailPreference();
+      }
       if (state.editingFolderId === id) state.editingFolderId = null;
       state.folderRenameMode = false;
       state.addFolderChoice = null;
@@ -4110,6 +4248,8 @@
     if (viewPanels[hash]) state.view = hash;
     state.layout = readLibraryLayout();
     applyLibraryLayout();
+    const savedRail = readRailPreference();
+    if (savedRail) state.rail = savedRail;
     wireEvents();
     await refreshAll();
   }

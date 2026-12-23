@@ -286,6 +286,33 @@
     text-align: left;
   }
   .rail-item:hover { background: var(--hover); }
+  .rail-item .rail-drag-handle {
+    width: 0;
+    margin-left: 0;
+    margin-right: -8px;
+    overflow: hidden;
+    opacity: 0;
+    transition: width 0.15s, margin-right 0.15s, opacity 0.15s;
+  }
+  @media (hover: hover) {
+    .rail-item:hover .rail-drag-handle {
+      width: 14px;
+      margin-right: 0;
+      opacity: 1;
+      color: var(--fg);
+    }
+  }
+  .rail-item:focus-visible .rail-drag-handle,
+  .rail-item.dragging .rail-drag-handle {
+    width: 14px;
+    margin-right: 0;
+    opacity: 1;
+    color: var(--fg);
+  }
+  .rail-item.dragging { opacity: 0.55; }
+  .rail-item.dragging .rail-drag-handle { cursor: grabbing; }
+  .rail-item.drop-before { box-shadow: inset 0 2px 0 0 var(--accent); }
+  .rail-item.drop-after { box-shadow: inset 0 -2px 0 0 var(--accent); }
   .rail-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rail-item .count {
     margin-left: auto;
@@ -405,7 +432,7 @@
     padding: 10px 12px;
   }
   .site-main { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
-  .site-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .site-top { --drag-gap: 8px; display: flex; align-items: center; flex-wrap: wrap; gap: var(--drag-gap); }
   .drag-handle {
     flex: 0 0 auto;
     display: inline-flex;
@@ -420,7 +447,29 @@
     cursor: grab;
     user-select: none;
   }
-  .card:hover .drag-handle { color: var(--fg); }
+  .site .drag-handle {
+    width: 0;
+    margin-left: 0;
+    margin-right: calc(var(--drag-gap) * -1);
+    overflow: hidden;
+    opacity: 0;
+    transition: width 0.15s, margin-right 0.15s, opacity 0.15s;
+  }
+  @media (hover: hover) {
+    .card:hover .drag-handle {
+      width: 14px;
+      margin-right: 0;
+      opacity: 1;
+      color: var(--fg);
+    }
+  }
+  .card:has(:focus-visible) .drag-handle,
+  .card.dragging .drag-handle {
+    width: 14px;
+    margin-right: 0;
+    opacity: 1;
+    color: var(--fg);
+  }
   .card.dragging .drag-handle { cursor: grabbing; }
   .site-pattern { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
   .tag-list { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
@@ -494,7 +543,7 @@
     flex-wrap: wrap;
     gap: 6px 10px;
   }
-  #siteList.layout-list .site-top { flex: 1 1 auto; flex-wrap: wrap; gap: 6px; }
+  #siteList.layout-list .site-top { --drag-gap: 6px; flex: 1 1 auto; flex-wrap: wrap; gap: var(--drag-gap); }
   #siteList.layout-list .site-pattern { font-size: 12.5px; }
   #siteList.layout-list .tag-list:empty { display: none; }
   #siteList.layout-list .actions { gap: 2px; }
@@ -722,7 +771,7 @@
     .logbar .grow { margin-left: 0; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .toggle, .toggle::after { transition: none; }
+    .toggle, .toggle::after, .drag-handle { transition: none; }
   }
   /* Forced colors (Windows High Contrast): fill-only states need a real border/outline. */
   @media (forced-colors: active) {
@@ -742,7 +791,7 @@
     }
     .card, .panel, .avail, .problem, .rail { border: 1px solid CanvasText; }
     .pill-count, .flag, .state { border: 1px solid CanvasText; }
-    .rail-item.drop-target { outline: 2px solid Highlight; outline-offset: -2px; box-shadow: none; }
+    .rail-item.drop-target, .rail-item.drop-before, .rail-item.drop-after { outline: 2px solid Highlight; outline-offset: -2px; box-shadow: none; }
   }
 </style>
 </head>
