@@ -1494,16 +1494,21 @@
       if (!Array.isArray(list)) continue;
       if (key !== origin && !matcher.matchesSitePattern(key, href)) continue;
       const localSeen = new Set();
+      const activeItems = [];
       for (const item of list) {
         if (!item || typeof item.selector !== "string") continue;
+        if (Array.isArray(item.excludes) && item.excludes.length && !matcher.matchesOverrideItem(key, item, href)) {
+          continue;
+        }
         if (localSeen.has(item.selector)) continue;
         localSeen.add(item.selector);
+        activeItems.push(item);
         if (!seen.has(item.selector)) {
           seen.add(item.selector);
           collected.push(item);
         }
       }
-      if (localSeen.size > 0) byKey.set(key, list);
+      if (activeItems.length > 0) byKey.set(key, activeItems);
     }
     return { items: collected, byKey };
   }

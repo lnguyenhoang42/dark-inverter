@@ -158,11 +158,24 @@ async function pruneOverrideStatusNow(operation, key, selector, itemOrPatch) {
         entry.matched = swap(entry.matched);
         entry.missing = swap(entry.missing);
         changed = true;
+      } else if (operation === "scope") {
+        const m = drop(entry.matched);
+        const x = drop(entry.missing);
+        if (m.length !== entry.matched.length || x.length !== entry.missing.length) {
+          entry.matched = m;
+          entry.missing = x;
+          changed = true;
+        }
       }
     }
     if (operation === "clear" && status[key]) {
       delete status[key];
       changed = true;
+    }
+    if (operation === "scope") {
+      for (const statusKey of Object.keys(status)) {
+        if (!status[statusKey].matched.length && !status[statusKey].missing.length) delete status[statusKey];
+      }
     }
     if (changed) await chrome.storage.local.set({ overrideStatus: status });
   } catch {
@@ -1033,6 +1046,14 @@ function mutateStoredOverrides(operation, key, selector, itemOrPatch) {
       result = matcher.removeSiteOverride(overrides, key, selector);
     } else if (operation === "update") {
       result = matcher.updateSiteOverride(overrides, key, selector, itemOrPatch);
+    } else if (operation === "scope") {
+      result = matcher.updateOverrideItemScope(
+        overrides,
+        key,
+        selector,
+        itemOrPatch && typeof itemOrPatch === "object" ? itemOrPatch.key : "",
+        itemOrPatch && typeof itemOrPatch === "object" ? itemOrPatch.excludes : []
+      );
     } else if (operation === "merge") {
       const merged = matcher.mergeSettingsImport([], overrides, {
         darkSites: [],
@@ -1062,6 +1083,7 @@ function mutateStoredOverrides(operation, key, selector, itemOrPatch) {
     if (changed) await chrome.storage.local.set({ overrides: result.overrides });
     if (changed && operation === "remove") await pruneOverrideStatus("remove", key, selector);
     else if (changed && operation === "update") await pruneOverrideStatus("update", key, selector, itemOrPatch);
+    else if (changed && operation === "scope") await pruneOverrideStatus("scope", key, selector);
     else if (changed && operation === "clear") await pruneOverrideStatus("clear", key, selector);
     const { overrides: _overrides, ...response } = result;
     return response;
@@ -1333,7 +1355,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, error: "Invalid extension sender." });
         return false;
       }
-      if (msg.operation === "merge" || msg.key !== pageOrigin) {
+      if (msg.operation === "merge" || msg.operation === "scope" || msg.key !== pageOrigin) {
         sendResponse({ ok: false, error: "Content scripts can only modify overrides for their own origin." });
         return false;
       }

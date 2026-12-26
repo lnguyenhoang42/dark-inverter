@@ -236,6 +236,26 @@
     transition: transform 0.2s;
   }
   .toggle.on::after { transform: translateX(16px); }
+  /* Site skip switch: the knob carries a skip-forward glyph so it reads as
+     "skip if already themed", not a generic on/off control. Geometry is unchanged. */
+  .toggle.skip-toggle::before {
+    content: "";
+    position: absolute;
+    top: 5px;
+    left: 5px;
+    width: 10px;
+    height: 10px;
+    z-index: 1;
+    pointer-events: none;
+    background-color: var(--track-off);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2016%2016'%3E%3Cpath%20d='M3%203.5L10%208l-7%204.5v-9zM10.5%203.5H12v9h-1.5z'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2016%2016'%3E%3Cpath%20d='M3%203.5L10%208l-7%204.5v-9zM10.5%203.5H12v9h-1.5z'/%3E%3C/svg%3E") center / contain no-repeat;
+    transition: transform 0.2s, background-color 0.2s;
+  }
+  .toggle.skip-toggle.on::before {
+    transform: translateX(16px);
+    background-color: var(--accent-fill);
+  }
 
   /* ── Library shell ───────────────────────────────────────────────────────── */
   .shell { display: flex; gap: 26px; align-items: flex-start; margin-top: 18px; }
@@ -260,17 +280,37 @@
     margin: 10px 0 2px;
   }
   .rail-add {
-    background: none;
-    border: 1px solid transparent;
-    color: var(--muted);
-    font-size: 16px;
-    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    position: relative;
+    margin-right: -6px;
+    padding: 0;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    font-size: 0;
+    line-height: 0;
     width: 22px;
     height: 22px;
-    border-radius: 4px;
+    border-radius: 5px;
     cursor: pointer;
+    transition: background-color 0.15s, border-color 0.15s, color 0.15s;
   }
-  .rail-add:hover { background: var(--hover); color: var(--fg); }
+  .rail-add::before,
+  .rail-add::after {
+    content: "";
+    position: absolute;
+    background: currentColor;
+    border-radius: 1px;
+  }
+  .rail-add::before { width: 10px; height: 2px; left: 5px; top: 9px; }
+  .rail-add::after { width: 2px; height: 10px; left: 9px; top: 5px; }
+  .rail-add:hover { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+  .rail-add:active { background: var(--accent-fill-hover); border-color: var(--accent-fill-hover); color: var(--on-accent); }
+  .rail-add[aria-expanded="true"] { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+  .rail-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .rail-item {
     display: flex;
     align-items: center;
@@ -525,14 +565,23 @@
   .disc .quick.warn { color: var(--warn); font-weight: 600; }
   .disc-inline {
     width: auto;
-    border: 1px solid var(--border-subtle);
+    border: 1px solid var(--accent);
     border-radius: 999px;
-    padding: 1px 7px;
-    font-size: 11px;
-    background: var(--input-bg);
-    gap: 4px;
+    padding: 2px 9px 2px 7px;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.3;
+    background: var(--accent-soft);
+    color: var(--fg);
+    gap: 5px;
   }
-  .disc-inline:hover { background: var(--hover); }
+  .disc-inline .chev { color: var(--accent); }
+  .disc-inline:hover {
+    background: var(--accent-fill);
+    border-color: var(--accent-fill);
+    color: var(--on-accent);
+  }
+  .disc-inline:hover .chev { color: var(--on-accent); }
   .disc-inline .quick { margin-left: 0; }
   /* Compact list: one row per site, with overrides kept behind an inline pill. */
   #siteList.layout-list .card { margin-bottom: 6px; }
@@ -560,6 +609,32 @@
     color: var(--muted);
   }
   .nested-origin .origin-name { overflow-wrap: anywhere; }
+  .nested-origin .origin-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; }
+  .scope-edit-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    background: var(--bg);
+  }
+  .card > .scope-edit-form { margin: 0 12px 10px; }
+  .scope-edit-fields { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+  .scope-field {
+    flex: 1 1 200px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .scope-field input { flex: 0 0 auto; width: 100%; min-width: 0; }
+  .scope-edit-form .hint { margin: 0; }
+  .scope-edit-form .error-msg { margin: 0; }
+  .scope-edit-actions { display: flex; flex-wrap: wrap; gap: 6px; }
   .override {
     display: flex;
     align-items: center;
@@ -592,7 +667,9 @@
   .override-edit { flex: 1 1 12rem; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .override-edit .error-msg { margin: 0; }
   .override-action:not(.toggle) { width: auto; padding: 3px 6px; font-size: 12px; }
+  .override .actions { gap: 6px; }
   .override .actions select { width: auto; padding: 3px 6px; font-size: 12px; }
+  #siteList.layout-list .override .actions { gap: 6px; }
   .state {
     font-size: 11px;
     padding: 1px 7px;
@@ -615,10 +692,9 @@
   .edit-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
   .edit-buttons { display: flex; gap: 6px; }
   .detect-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--muted); }
-  .clarity-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--muted); }
-  .clarity-row select { width: auto; flex: 0 0 auto; padding: 4px 8px; font-size: 12px; }
-  .clarity-row input[type="range"] { width: 130px; accent-color: var(--accent); cursor: pointer; }
-  .clarity-readout { font-weight: 600; color: var(--fg); min-width: 44px; }
+  .clarity-control { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .clarity-title { font-size: 12px; color: var(--muted); }
+  .clarity-control .contrast-seg { align-self: flex-start; }
   .clear-all {
     margin-top: 8px;
     background: none;
@@ -630,9 +706,16 @@
     font-size: 13px;
   }
   .clear-all:hover { background: var(--danger-soft); }
-  .override-manual { margin-top: 18px; border-top: 1px solid var(--border-subtle); padding-top: 14px; }
-  .override-manual summary { cursor: pointer; font-weight: 600; font-size: 13px; margin-bottom: 8px; }
-  .override-manual summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+  .override-manual { margin: 0 0 14px; }
+  .override-manual > details {
+    border-radius: 6px;
+    padding: 12px;
+    background: var(--surface);
+  }
+  .override-manual summary { cursor: pointer; font-weight: 600; font-size: 13px; border-radius: 4px; }
+  .override-manual details[open] summary { margin-bottom: 10px; }
+  .override-manual summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .override-manual .add-form { background: transparent; padding: 0; border-radius: 0; margin-bottom: 0; }
   .move-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; background: var(--bg); border-top: 1px solid var(--border-subtle); }
   .move-form label { font-size: 12px; color: var(--muted); }
   .move-form select { width: auto; padding: 4px 8px; font-size: 12px; }
@@ -681,11 +764,13 @@
   .logbar .grow { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; }
 
   /* ── Settings ────────────────────────────────────────────────────────────── */
-  .settings-wrap { max-width: 760px; }
+  .settings-wrap { width: 100%; }
+  .settings-wrap #settingsStatus { margin-top: 8px; }
   .panel { border: 1px solid var(--border-subtle); border-radius: 8px; padding: 14px; }
   .panel + .panel { margin-top: 12px; }
   .opt-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     justify-content: space-between;
     gap: 14px;
@@ -693,16 +778,121 @@
     border-top: 1px solid var(--border-subtle);
   }
   .opt-row:first-of-type { border-top: none; padding-top: 4px; }
+  .opt-row > :first-child { flex: 1 1 280px; min-width: 0; }
   .opt-row .ttl { font-size: 13.5px; font-weight: 500; }
   .opt-row .desc { font-size: 12px; color: var(--muted); margin-top: 2px; max-width: 46ch; }
   .opt-row select { width: auto; font-size: 12px; padding: 4px 8px; }
   .opt-row .control { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; }
+  .opt-row .control.contrast-control {
+    flex: 1 1 340px;
+    max-width: 480px;
+    min-width: 0;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .contrast-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  .contrast-seg button { min-width: 44px; padding: 5px 12px; }
+  .contrast-readout {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    margin-left: auto;
+  }
+  .contrast-slider-row { display: flex; align-items: flex-start; gap: 8px; }
+  .contrast-tick {
+    flex: 0 0 auto;
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--muted);
+    min-width: 18px;
+    text-align: center;
+  }
+  .contrast-tick:last-child { min-width: 26px; }
+  .contrast-slider-wrap {
+    /* AA = 4.5:1 and AAA = 7:1 on the 3–18 range: thumb center = width * f + 8px * (1 - 2f). */
+    --contrast-aa: calc(10% + 6.4px);
+    --contrast-aaa: calc(26.6667% + 3.7333px);
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+  }
+  .contrast-slider {
+    --slider-fill: calc(26.6667% + 3.7333px);
+    --slider-fill-color: var(--accent-fill);
+    --slider-track-color: var(--track-off);
+    --slider-mark-color: var(--bg);
+    --slider-thumb-color: var(--accent-fill);
+    -webkit-appearance: none;
+    appearance: none;
+    display: block;
+    width: 100%;
+    height: 16px;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+  .contrast-slider::-webkit-slider-runnable-track {
+    /* Thumb center = 8px + (track width - 16px) * fraction; thumb is inset 8px at each end. */
+    height: 4px;
+    border-radius: 999px;
+    background:
+      linear-gradient(
+        to right,
+        transparent 0 calc(var(--contrast-aa) - 1px),
+        var(--slider-mark-color) calc(var(--contrast-aa) - 1px) calc(var(--contrast-aa) + 1px),
+        transparent calc(var(--contrast-aa) + 1px) 100%
+      ),
+      linear-gradient(
+        to right,
+        transparent 0 calc(var(--contrast-aaa) - 1px),
+        var(--slider-mark-color) calc(var(--contrast-aaa) - 1px) calc(var(--contrast-aaa) + 1px),
+        transparent calc(var(--contrast-aaa) + 1px) 100%
+      ),
+      linear-gradient(
+        to right,
+        var(--slider-fill-color) 0 var(--slider-fill),
+        var(--slider-track-color) var(--slider-fill) 100%
+      );
+  }
+  .contrast-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    margin-top: -6px;
+    border: none;
+    border-radius: 50%;
+    background: var(--slider-thumb-color);
+  }
+  .contrast-slider:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+  .contrast-slider:disabled { opacity: 0.45; cursor: not-allowed; }
+  .contrast-marks { position: absolute; inset: 0; pointer-events: none; }
+  .contrast-mark-label {
+    position: absolute;
+    top: 16px;
+    transform: translateX(-50%);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 12px;
+    letter-spacing: 0.02em;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .contrast-mark-aa { left: var(--contrast-aa); }
+  .contrast-mark-aaa { left: var(--contrast-aaa); }
   .backup-actions { display: flex; gap: 8px; flex: 0 0 auto; }
   .backup-status { margin: 6px 0 0; font-size: 12px; color: var(--ok); }
   .backup-status.error { color: var(--danger); }
   @media (max-width: 520px) {
     .opt-row { flex-direction: column; }
+    .opt-row > :first-child { flex: 0 0 auto; }
     .opt-row .control, .backup-actions { align-self: flex-start; }
+    .opt-row .control.contrast-control { flex: 0 0 auto; width: 100%; max-width: none; align-self: stretch; }
   }
 
   /* ── Updates ─────────────────────────────────────────────────────────────── */
@@ -771,7 +961,7 @@
     .logbar .grow { margin-left: 0; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .toggle, .toggle::after, .drag-handle { transition: none; }
+    .toggle, .toggle::before, .toggle::after, .drag-handle, .rail-add { transition: none; }
   }
   /* Forced colors (Windows High Contrast): fill-only states need a real border/outline. */
   @media (forced-colors: active) {
@@ -779,6 +969,8 @@
     .toggle::after { top: 1px; left: 1px; background: ButtonText; }
     .toggle.on { background: Highlight; border-color: Highlight; }
     .toggle.on::after { background: HighlightText; }
+    .toggle.skip-toggle::before { top: 4px; left: 4px; forced-color-adjust: none; background-color: Canvas; }
+    .toggle.skip-toggle.on::before { background-color: Highlight; }
     .btn-primary { border: 1px solid ButtonText; }
     .filter-chip[aria-pressed="true"],
     .view-tab[aria-selected="true"],
@@ -789,9 +981,34 @@
       border-color: Highlight;
       color: HighlightText;
     }
-    .card, .panel, .avail, .problem, .rail { border: 1px solid CanvasText; }
+    .card, .panel, .avail, .problem, .rail, .scope-edit-form, .add-form, .override-manual > details { border: 1px solid CanvasText; }
+    .disc-inline {
+      forced-color-adjust: none;
+      border: 1px solid ButtonText;
+      background: ButtonFace;
+      color: ButtonText;
+    }
+    .disc-inline:hover { border-color: Highlight; background: Highlight; color: HighlightText; }
+    .disc-inline .chev { color: inherit; }
+    .rail-add {
+      forced-color-adjust: none;
+      border: 1px solid ButtonText;
+      background: ButtonFace;
+      color: ButtonText;
+    }
+    .rail-add:hover,
+    .rail-add[aria-expanded="true"] { border-color: Highlight; background: Highlight; color: HighlightText; }
     .pill-count, .flag, .state { border: 1px solid CanvasText; }
     .rail-item.drop-target, .rail-item.drop-before, .rail-item.drop-after { outline: 2px solid Highlight; outline-offset: -2px; box-shadow: none; }
+    .contrast-slider {
+      forced-color-adjust: none;
+      --slider-fill-color: Highlight;
+      --slider-track-color: GrayText;
+      --slider-mark-color: Canvas;
+      --slider-thumb-color: Highlight;
+    }
+    .contrast-slider::-webkit-slider-thumb { border: 1px solid CanvasText; }
+    .contrast-slider:focus-visible { outline-color: Highlight; }
   }
 </style>
 </head>
@@ -890,19 +1107,16 @@
           <p id="addError" class="error-msg" role="alert" hidden></p>
         </form>
 
-        <div id="tagFilter" class="tag-filter" role="group" aria-label="Filter saved sites by tag" hidden></div>
-        <div id="siteList"></div>
-        <button id="clearAll" class="clear-all" type="button" hidden>Clear all sites</button>
-
         <div id="overrideManual" class="override-manual">
           <details>
             <summary>Add an element override by hand</summary>
             <form id="addOverrideForm" class="add-form" novalidate>
               <div class="form-row">
-                <input id="ovOrigin" class="input-pattern" type="text" placeholder="Site origin or pattern (e.g. https://example.com)" aria-label="Override site origin or pattern">
+                <input id="ovOrigin" class="input-pattern" type="text" placeholder="Site origin or pattern (e.g. docs.example.com, example.com/docs/*)" aria-label="Override site origin or pattern">
                 <input id="ovSelector" class="input-pattern" type="text" placeholder="CSS selector, or host >>> inner" aria-label="Override CSS selector">
               </div>
               <div class="form-row">
+                <input id="ovExcludes" class="input-excludes" type="text" placeholder="Except (optional): /admin/*, docs.example.com" aria-label="Override exceptions">
                 <select id="ovAction" class="input-action" aria-label="Override action">
                   <option value="invert">Invert</option>
                   <option value="keep">Keep original</option>
@@ -910,10 +1124,15 @@
                 </select>
                 <button type="submit" class="btn-primary">Add override</button>
               </div>
+              <p class="hint">Scope accepts a subdomain, page path, query, or hash (<code>docs.example.com</code>, <code>example.com/docs/*</code>). <strong>Except</strong> skips <code>/path/*</code>, subdomains, queries, or hashes for this override.</p>
               <p id="ovError" class="error-msg" role="alert" hidden></p>
             </form>
           </details>
         </div>
+
+        <div id="tagFilter" class="tag-filter" role="group" aria-label="Filter saved sites by tag" hidden></div>
+        <div id="siteList"></div>
+        <button id="clearAll" class="clear-all" type="button" hidden>Clear all sites</button>
       </div>
     </div>
   </section>
@@ -930,12 +1149,36 @@
             <div class="ttl" id="contrastPrefLabel">Contrast guard</div>
             <div class="desc">Recolors hard-to-read text and links in Dynamic mode. AAA targets 7:1 (4.5:1 for large text); AA targets 4.5:1 (3:1 for large text).</div>
           </div>
-          <div class="control">
-            <select id="contrastLevelSelect" aria-labelledby="contrastPrefLabel">
-              <option value="AAA">WCAG AAA</option>
-              <option value="AA">WCAG AA</option>
-              <option value="off">Off</option>
-            </select>
+          <div class="control contrast-control">
+            <div class="contrast-head">
+              <div class="seg contrast-seg" role="group" aria-label="Contrast guard preset">
+                <button type="button" id="contrastOff" data-contrast="off" aria-pressed="false" title="Do not adjust text contrast">Off</button>
+                <button type="button" id="contrastAA" data-contrast="AA" aria-pressed="false" title="WCAG AA: 4.5:1 text, 3:1 large text">AA</button>
+                <button type="button" id="contrastAAA" data-contrast="AAA" aria-pressed="true" title="WCAG AAA: 7:1 text, 4.5:1 large text">AAA</button>
+              </div>
+              <span id="contrastReadout" class="contrast-readout">7.0:1 · AAA</span>
+            </div>
+            <div class="contrast-slider-row">
+              <span class="contrast-tick" aria-hidden="true">3</span>
+              <div class="contrast-slider-wrap">
+                <input
+                  id="contrastSlider"
+                  class="contrast-slider"
+                  type="range"
+                  min="3"
+                  max="18"
+                  step="0.5"
+                  value="7"
+                  aria-labelledby="contrastPrefLabel"
+                  aria-valuetext="7.0:1 · AAA"
+                >
+                <div class="contrast-marks" aria-hidden="true">
+                  <span class="contrast-mark-label contrast-mark-aa">AA</span>
+                  <span class="contrast-mark-label contrast-mark-aaa">AAA</span>
+                </div>
+              </div>
+              <span class="contrast-tick" aria-hidden="true">Max</span>
+            </div>
           </div>
         </div>
         <div class="opt-row">

@@ -57,10 +57,17 @@
   const addOverrideForm = $("addOverrideForm");
   const ovOrigin = $("ovOrigin");
   const ovSelector = $("ovSelector");
+  const ovExcludes = $("ovExcludes");
   const ovAction = $("ovAction");
   const ovError = $("ovError");
 
-  const contrastLevelSelect = $("contrastLevelSelect");
+  const contrastButtons = {
+    off: $("contrastOff"),
+    AA: $("contrastAA"),
+    AAA: $("contrastAAA"),
+  };
+  const contrastSlider = $("contrastSlider");
+  const contrastReadout = $("contrastReadout");
   const smartIconsToggle = $("smartIconsToggle");
   const settingsStatus = $("settingsStatus");
   const backupStatus = $("backupStatus");
@@ -249,6 +256,11 @@
         .map((s) => s.trim())
         .filter(Boolean)
     );
+  }
+
+  function sameExcludesForItem(item, excludes) {
+    const actual = item && Array.isArray(item.excludes) ? item.excludes : [];
+    return actual.length === excludes.length && actual.every((ex, i) => ex === excludes[i]);
   }
 
   function formatWhen(at) {
@@ -548,6 +560,19 @@
       if (Object.prototype.hasOwnProperty.call(itemOrPatch, "tag")) {
         return (stored.tag || "") === (itemOrPatch.tag || "");
       }
+    }
+    if (operation === "scope" && itemOrPatch && typeof itemOrPatch === "object") {
+      const nextKey = typeof itemOrPatch.key === "string" ? itemOrPatch.key : key;
+      const destination = Array.isArray(overrides[nextKey]) ? overrides[nextKey] : [];
+      const stored = destination.find((item) => item && item.selector === selector);
+      if (!stored) return false;
+      if (nextKey !== key) {
+        const remaining = Array.isArray(overrides[key]) ? overrides[key] : [];
+        if (remaining.some((item) => item && item.selector === selector)) return false;
+      }
+      const expected = Array.isArray(itemOrPatch.excludes) ? itemOrPatch.excludes : [];
+      const actual = Array.isArray(stored.excludes) ? stored.excludes : [];
+      return actual.length === expected.length && actual.every((ex, i) => ex === expected[i]);
     }
     return false;
   }
@@ -1532,58 +1557,133 @@
     excludesInput.setAttribute("aria-label", "Edit exclude paths");
     form.appendChild(excludesInput);
 
-    const clarityRow = document.createElement("div");
-    clarityRow.className = "clarity-row";
-    const clarityLabel = document.createElement("span");
-    clarityLabel.textContent = "Clarity:";
-    const claritySelect = document.createElement("select");
-    claritySelect.setAttribute("aria-label", "Per-site clarity level");
-    for (const [val, label] of [
-      ["global", "Global default"],
-      ["off", "Off"],
-      ["AA", "AA (4.5:1)"],
-      ["AAA", "AAA (7:1)"],
-      ["custom", "Custom ratio"],
+    const clarityControl = document.createElement("div");
+    clarityControl.className = "clarity-control";
+    const clarityHead = document.createElement("div");
+    clarityHead.className = "contrast-head";
+    const clarityTitle = document.createElement("span");
+    clarityTitle.className = "clarity-title";
+    clarityTitle.textContent = "Clarity for this site";
+    const clarityReadout = document.createElement("span");
+    clarityReadout.className = "contrast-readout";
+    clarityHead.append(clarityTitle, clarityReadout);
+    clarityControl.appendChild(clarityHead);
+
+    const claritySeg = document.createElement("div");
+    claritySeg.className = "seg contrast-seg clarity-seg";
+    claritySeg.setAttribute("role", "group");
+    claritySeg.setAttribute("aria-label", "Per-site clarity preset");
+    const clarityButtons = {};
+    for (const [key, label, title] of [
+      ["global", "Global", "Use the global Contrast guard setting from Settings"],
+      ["off", "Off", "Do not adjust text contrast"],
+      ["AA", "AA", "WCAG AA: 4.5:1 text, 3:1 large text"],
+      ["AAA", "AAA", "WCAG AAA: 7:1 text, 4.5:1 large text"],
     ]) {
-      const opt = document.createElement("option");
-      opt.value = val;
-      opt.textContent = label;
-      claritySelect.appendChild(opt);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.clarity = key;
+      btn.textContent = label;
+      btn.title = title;
+      btn.setAttribute("aria-pressed", "false");
+      clarityButtons[key] = btn;
+      claritySeg.appendChild(btn);
     }
+    clarityControl.appendChild(claritySeg);
+
+    const claritySliderRow = document.createElement("div");
+    claritySliderRow.className = "contrast-slider-row";
+    const clarityMin = document.createElement("span");
+    clarityMin.className = "contrast-tick";
+    clarityMin.setAttribute("aria-hidden", "true");
+    clarityMin.textContent = "3";
+    const claritySliderWrap = document.createElement("div");
+    claritySliderWrap.className = "contrast-slider-wrap";
     const claritySlider = document.createElement("input");
     claritySlider.type = "range";
+    claritySlider.className = "contrast-slider";
     claritySlider.min = "3";
     claritySlider.max = "18";
     claritySlider.step = "0.5";
-    claritySlider.setAttribute("aria-label", "Per-site target contrast ratio");
-    const clarityReadout = document.createElement("span");
-    clarityReadout.className = "clarity-readout";
+    claritySlider.setAttribute("aria-label", "Per-site clarity target contrast ratio");
+    const clarityMarks = document.createElement("div");
+    clarityMarks.className = "contrast-marks";
+    clarityMarks.setAttribute("aria-hidden", "true");
+    for (const [markClass, label] of [["contrast-mark-aa", "AA"], ["contrast-mark-aaa", "AAA"]]) {
+      const mark = document.createElement("span");
+      mark.className = `contrast-mark-label ${markClass}`;
+      mark.textContent = label;
+      clarityMarks.appendChild(mark);
+    }
+    claritySliderWrap.append(claritySlider, clarityMarks);
+    const clarityMax = document.createElement("span");
+    clarityMax.className = "contrast-tick";
+    clarityMax.setAttribute("aria-hidden", "true");
+    clarityMax.textContent = "Max";
+    claritySliderRow.append(clarityMin, claritySliderWrap, clarityMax);
+    clarityControl.appendChild(claritySliderRow);
+    form.appendChild(clarityControl);
 
     const initialContrast = matcher.normalizeSiteContrast(site.contrast);
-    if (initialContrast === null) {
-      claritySelect.value = "global";
-      claritySlider.value = "7";
-    } else if (initialContrast === "off" || initialContrast === "AA" || initialContrast === "AAA") {
-      claritySelect.value = initialContrast;
-      claritySlider.value = String(matcher.contrastLevelToRatio(initialContrast) || 7);
-    } else {
-      claritySelect.value = "custom";
-      claritySlider.value = String(Math.min(18, Math.max(3, initialContrast)));
-    }
-    const syncClarityUi = () => {
-      const isCustom = claritySelect.value === "custom";
-      claritySlider.hidden = !isCustom;
-      clarityReadout.hidden = !isCustom;
-      clarityReadout.textContent = `${Number(claritySlider.value).toFixed(1)}:1`;
+    let clarityMode =
+      initialContrast === null
+        ? "global"
+        : initialContrast === "off" || initialContrast === "AA" || initialContrast === "AAA"
+          ? initialContrast
+          : "custom";
+    claritySlider.value = String(
+      initialContrast === null
+        ? Math.max(3, Math.min(18, matcher.contrastLevelToRatio(state.contrastLevel) || 7))
+        : matcher.contrastLevelToRatio(initialContrast) || 7
+    );
+    const clarityLevelNow = () => {
+      if (clarityMode === "global") return matcher.resolveContrastLevel({ contrastLevel: state.contrastLevel }, null);
+      if (clarityMode === "custom") return matcher.normalizeSiteContrast(Number(claritySlider.value));
+      return clarityMode;
     };
+    const syncClarityUi = () => {
+      if (clarityMode !== "custom") {
+        const ratio = matcher.contrastLevelToRatio(clarityLevelNow());
+        if (ratio > 0) claritySlider.value = String(Math.min(18, Math.max(3, ratio)));
+      }
+      const level = clarityLevelNow();
+      const ratio = matcher.contrastLevelToRatio(level);
+      const activeKey =
+        clarityMode === "global"
+          ? "global"
+          : level === "off" || ratio === 0
+            ? "off"
+            : ratio === 4.5
+              ? "AA"
+              : ratio === 7
+                ? "AAA"
+                : null;
+      for (const [key, btn] of Object.entries(clarityButtons)) {
+        btn.setAttribute("aria-pressed", key === activeKey ? "true" : "false");
+      }
+      const readout = contrastReadoutText(level);
+      clarityReadout.textContent = readout;
+      clarityReadout.title =
+        clarityMode === "global" ? "Using the global Contrast guard setting from Settings" : "";
+      const sliderVal = Number(claritySlider.value);
+      const frac = (sliderVal - 3) / 15;
+      claritySlider.style.setProperty(
+        "--slider-fill",
+        `calc(${(frac * 100).toFixed(4)}% + ${(8 * (1 - 2 * frac)).toFixed(4)}px)`
+      );
+      claritySlider.setAttribute("aria-valuetext", readout);
+    };
+    for (const [key, btn] of Object.entries(clarityButtons)) {
+      btn.addEventListener("click", () => {
+        clarityMode = key;
+        syncClarityUi();
+      });
+    }
+    claritySlider.addEventListener("input", () => {
+      clarityMode = "custom";
+      syncClarityUi();
+    });
     syncClarityUi();
-    claritySelect.addEventListener("change", syncClarityUi);
-    claritySlider.addEventListener("input", syncClarityUi);
-    clarityRow.appendChild(clarityLabel);
-    clarityRow.appendChild(claritySelect);
-    clarityRow.appendChild(claritySlider);
-    clarityRow.appendChild(clarityReadout);
-    form.appendChild(clarityRow);
 
     const detectRow = document.createElement("label");
     detectRow.className = "detect-row";
@@ -1656,11 +1756,11 @@
       const nextMode = matcher.normalizeMode(modeSelect.value);
       const nextExcludes = parseExcludes(excludesInput.value);
       const nextContrast =
-        claritySelect.value === "global"
+        clarityMode === "global"
           ? null
-          : claritySelect.value === "custom"
+          : clarityMode === "custom"
             ? matcher.normalizeSiteContrast(Number(claritySlider.value))
-            : claritySelect.value;
+            : clarityMode;
       try {
         const fresh = await loadSitesAndFoldersFresh();
         const conflict = fresh.sites.some((s) => s.pattern === parsed.normalized && s.pattern !== site.pattern);
@@ -1934,6 +2034,16 @@
     });
     actions.appendChild(toggleBtn);
 
+    const scopeBtn = document.createElement("button");
+    scopeBtn.type = "button";
+    scopeBtn.className = "btn-ghost override-action";
+    scopeBtn.textContent = "Edit scope";
+    scopeBtn.setAttribute("aria-label", `Edit scope for override ${item.selector}`);
+    scopeBtn.dataset.focusKey = focusKey("ov", key, item.selector, "scope");
+    scopeBtn.dataset.focusKind = "scope";
+    scopeBtn.addEventListener("click", () => startScopeEdit(row, key, item, scopeBtn));
+    actions.appendChild(scopeBtn);
+
     const renameBtn = document.createElement("button");
     renameBtn.type = "button";
     renameBtn.className = "btn-ghost override-action";
@@ -1984,6 +2094,12 @@
       explain.textContent = "Turned off — switch it on to apply it again.";
       row.appendChild(explain);
     }
+    if (Array.isArray(item.excludes) && item.excludes.length) {
+      const exceptLine = document.createElement("p");
+      exceptLine.className = "explain";
+      exceptLine.textContent = `Does not apply on: ${item.excludes.join(", ")}.`;
+      row.appendChild(exceptLine);
+    }
     return row;
   }
 
@@ -2026,6 +2142,8 @@
       originName.className = "origin-name";
       originName.textContent = key === site.pattern ? "Saved for this site" : `Saved for ${key}`;
       originRow.appendChild(originName);
+      const originActions = document.createElement("div");
+      originActions.className = "origin-actions";
       const logBtn = document.createElement("button");
       logBtn.type = "button";
       logBtn.className = "btn-ghost override-action";
@@ -2033,7 +2151,8 @@
       logBtn.title = "Build a log from an open tab on this site and copy it, for an issue or an AI chat";
       logBtn.dataset.focusKey = focusKey("ov", key, "log");
       logBtn.addEventListener("click", () => copyDiagnosticLog(key, logBtn));
-      originRow.appendChild(logBtn);
+      originActions.appendChild(logBtn);
+      originRow.appendChild(originActions);
       nested.appendChild(originRow);
       for (const item of list) {
         if (!item || typeof item.selector !== "string") continue;
@@ -2137,7 +2256,7 @@
     const detectOn = site.detect !== false;
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
-    toggleBtn.className = "toggle" + (detectOn ? " on" : "");
+    toggleBtn.className = "toggle skip-toggle" + (detectOn ? " on" : "");
     toggleBtn.setAttribute("role", "switch");
     toggleBtn.setAttribute("aria-checked", detectOn ? "true" : "false");
     toggleBtn.setAttribute("aria-label", `Skip if already themed: ${site.pattern}`);
@@ -2277,7 +2396,7 @@
     const discText = document.createElement("span");
     discText.textContent = state.layout === "cards"
       ? plural(overrideCount, "element override")
-      : plural(overrideCount, "override");
+      : `${expanded ? "Hide" : "View"} ${plural(overrideCount, "override")}`;
     disc.appendChild(discText);
     if (missingCount > 0) {
       const quick = document.createElement("span");
@@ -2700,6 +2819,167 @@
     });
   }
 
+  /**
+   * Inline editor for one override's scope pattern and exceptions. Changing the scope moves only
+   * that override; exceptions apply only to it. Escape or Cancel restores the row.
+   */
+  function startScopeEdit(anchorRow, key, item, triggerBtn) {
+    const host = anchorRow.parentNode;
+    if (!host) return;
+    const existing = Array.from(host.children).find((el) => el.classList && el.classList.contains("scope-edit-form"));
+    if (existing) {
+      existing.querySelector("input")?.focus();
+      return;
+    }
+    const selector = item && typeof item.selector === "string" ? item.selector : "";
+    if (!selector) return;
+    const form = document.createElement("form");
+    form.className = "scope-edit-form";
+    form.noValidate = true;
+
+    const fields = document.createElement("div");
+    fields.className = "scope-edit-fields";
+    const makeField = (labelText, className, value, placeholder) => {
+      const label = document.createElement("label");
+      label.className = "scope-field";
+      const text = document.createElement("span");
+      text.textContent = labelText;
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = className;
+      input.value = value;
+      input.placeholder = placeholder;
+      label.append(text, input);
+      fields.appendChild(label);
+      return input;
+    };
+    const scopeInput = makeField("Scope", "input-pattern", key, "docs.example.com or example.com/docs/*");
+    const exceptInput = makeField(
+      "Except (optional)",
+      "input-excludes",
+      Array.isArray(item.excludes) ? item.excludes.join(", ") : "",
+      "/admin/*, sub.example.com, ?tab=docs, #setup"
+    );
+    form.appendChild(fields);
+
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = "Scope and exceptions apply to this override only. Except accepts /path/*, subdomains, ?query, or #hash, comma-separated.";
+    form.appendChild(hint);
+
+    const errorEl = document.createElement("p");
+    errorEl.className = "error-msg";
+    errorEl.setAttribute("role", "alert");
+    errorEl.hidden = true;
+    form.appendChild(errorEl);
+
+    const actions = document.createElement("div");
+    actions.className = "scope-edit-actions";
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "submit";
+    saveBtn.className = "btn-primary btn-sm";
+    saveBtn.textContent = "Save scope";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-secondary btn-sm";
+    cancelBtn.textContent = "Cancel";
+    actions.append(saveBtn, cancelBtn);
+    form.appendChild(actions);
+
+    let closed = false;
+    let saving = false;
+    const close = (restoreFocus) => {
+      if (closed) return;
+      closed = true;
+      form.remove();
+      if (restoreFocus && triggerBtn && triggerBtn.isConnected) triggerBtn.focus();
+    };
+    cancelBtn.addEventListener("click", () => close(true));
+
+    anchorRow.after(form);
+    scopeInput.focus();
+    scopeInput.select();
+
+    scopeInput.addEventListener("input", () => {
+      scopeInput.removeAttribute("aria-invalid");
+      showError(errorEl, "");
+    });
+    exceptInput.addEventListener("input", () => showError(errorEl, ""));
+    form.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close(true);
+      }
+    });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (saving || closed) return;
+      const parsed = matcher.parseSitePattern(scopeInput.value);
+      if (!parsed.ok) {
+        showError(errorEl, parsed.error);
+        scopeInput.focus();
+        return;
+      }
+      const nextKey = parsed.normalized;
+      const nextExcludes = parseExcludes(exceptInput.value);
+      if (nextKey === key && sameExcludesForItem(item, nextExcludes)) {
+        close(true);
+        showLibraryStatus("Override scope is unchanged.");
+        return;
+      }
+      saving = true;
+      saveBtn.disabled = true;
+      cancelBtn.disabled = true;
+      let result;
+      try {
+        result = await mutateOverride("scope", key, selector, {
+          key: nextKey,
+          excludes: nextExcludes,
+        });
+      } catch (err) {
+        saving = false;
+        saveBtn.disabled = false;
+        cancelBtn.disabled = false;
+        showError(errorEl, (err && err.message) || "Could not update override scope.");
+        return;
+      }
+      saving = false;
+      saveBtn.disabled = false;
+      cancelBtn.disabled = false;
+      if (!result.ok) {
+        showError(errorEl, result.error || "Could not update override scope.");
+        reportOptionsHealth({
+          level: "error",
+          code: "options-override-scope",
+          message: "Options could not update an element override scope.",
+          hint: "Try again; if it keeps failing, reload this page.",
+        });
+        return;
+      }
+      closed = true;
+      form.remove();
+      const owner = resolveOverrideDisplaySite(nextKey);
+      if (owner) state.expanded.add(owner.pattern);
+      state.pendingFocusKey =
+        owner || state.rail.type === "unmatched"
+          ? focusKey("ov", nextKey, selector, "scope")
+          : null;
+      await refreshAll();
+      if (nextKey !== key) {
+        showLibraryStatus(
+          `Moved ${selector} to scope ${nextKey}${nextExcludes.length ? ` (except ${nextExcludes.join(", ")})` : ""}.`
+        );
+      } else {
+        showLibraryStatus(
+          nextExcludes.length
+            ? `Updated exceptions for ${selector}: ${nextExcludes.join(", ")}.`
+            : `Cleared exceptions for ${selector}.`
+        );
+      }
+    });
+  }
+
   // ---- Folder CRUD --------------------------------------------------------------------------------
 
   const MAX_FOLDERS = 200;
@@ -3047,8 +3327,9 @@
       return;
     }
     const action = ovAction.value === "keep" || ovAction.value === "contrast" ? ovAction.value : "invert";
+    const excludes = parseExcludes(ovExcludes.value);
     try {
-      const result = await mutateOverride("add", key, selector, { selector, action });
+      const result = await mutateOverride("add", key, selector, { selector, action, excludes });
       if (!result.ok) {
         showError(ovError, result.error || "Could not add override.");
         ovSelector.focus();
@@ -3063,6 +3344,7 @@
       showError(ovError, "");
       ovOrigin.value = "";
       ovSelector.value = "";
+      ovExcludes.value = "";
       await refreshAll();
       showLibraryStatus(`Added element override for ${key}.`);
     } catch (err) {
@@ -3538,22 +3820,61 @@
     return `${Number(level).toFixed(1)}:1`;
   }
 
-  function renderSettings() {
-    const level = state.contrastLevel;
-    let customOpt = contrastLevelSelect.querySelector('option[value="custom"]');
-    if (typeof level === "number" && Number.isFinite(level)) {
-      if (!customOpt) {
-        customOpt = document.createElement("option");
-        customOpt.value = "custom";
-        contrastLevelSelect.appendChild(customOpt);
-      }
-      customOpt.textContent = `Custom (${level.toFixed(1)}:1)`;
-      if (contrastLevelSelect.value !== "custom") contrastLevelSelect.value = "custom";
-    } else {
-      if (customOpt) customOpt.remove();
-      const value = level === "off" || level === "AA" || level === "AAA" ? level : "AAA";
-      if (contrastLevelSelect.value !== value) contrastLevelSelect.value = value;
+  function contrastReadoutText(level) {
+    if (level === "off") return "Off";
+    const ratio = matcher.contrastLevelToRatio(level);
+    if (level === "AA" || ratio === 4.5) return "4.5:1 · AA";
+    if (level === "AAA" || ratio === 7) return "7.0:1 · AAA";
+    return ratio >= 18 ? `${ratio.toFixed(1)}:1 · Max` : `${ratio.toFixed(1)}:1`;
+  }
+
+  function renderContrastControl(level) {
+    const ratio = matcher.contrastLevelToRatio(level);
+    const activeKey =
+      level === "off"
+        ? "off"
+        : level === "AA" || ratio === 4.5
+          ? "AA"
+          : level === "AAA" || ratio === 7
+            ? "AAA"
+            : null;
+    for (const [key, btn] of Object.entries(contrastButtons)) {
+      if (btn) btn.setAttribute("aria-pressed", key === activeKey ? "true" : "false");
     }
+    const readout = contrastReadoutText(level);
+    if (contrastReadout) contrastReadout.textContent = readout;
+    if (!contrastSlider) return;
+    if (ratio > 0) {
+      const sliderVal = Math.min(18, Math.max(3, ratio));
+      // Thumb center along the full track: 8px thumb inset + (width - 16px) * fraction.
+      const frac = (sliderVal - 3) / 15;
+      if (contrastSlider.value !== String(sliderVal)) contrastSlider.value = String(sliderVal);
+      contrastSlider.style.setProperty(
+        "--slider-fill",
+        `calc(${(frac * 100).toFixed(4)}% + ${(8 * (1 - 2 * frac)).toFixed(4)}px)`
+      );
+    }
+    contrastSlider.setAttribute("aria-valuetext", readout);
+  }
+
+  async function saveContrastLevel(level) {
+    try {
+      await chrome.storage.local.set({ contrastLevel: level });
+      state.contrastLevel = level;
+      renderSettings();
+      showSettingsStatus(
+        level === "off"
+          ? "Contrast guard is off."
+          : `Contrast guard saved (${contrastPrefLabel(level)}).`
+      );
+    } catch (err) {
+      renderSettings();
+      showSettingsStatus(`Could not save: ${(err && err.message) || err}`, true);
+    }
+  }
+
+  function renderSettings() {
+    renderContrastControl(state.contrastLevel);
     const smartOn = state.smartIcons !== false;
     smartIconsToggle.classList.toggle("on", smartOn);
     smartIconsToggle.setAttribute("aria-checked", smartOn ? "true" : "false");
@@ -3860,7 +4181,7 @@
   function isUserEditing() {
     if (state.editingPattern || state.movingPattern) return true;
     const active = document.activeElement;
-    if (active && typeof active.closest === "function" && active.closest(".override-edit")) return true;
+    if (active && typeof active.closest === "function" && active.closest(".override-edit, .scope-edit-form")) return true;
     return false;
   }
 
@@ -3987,27 +4308,23 @@
     clearAllBtn.addEventListener("blur", resetClearAllArm);
 
     // Settings.
-    contrastLevelSelect.addEventListener("change", async () => {
-      const raw = contrastLevelSelect.value;
-      const level =
-        raw === "custom"
-          ? typeof state.contrastLevel === "number"
-            ? state.contrastLevel
-            : 7
-          : matcher.resolveContrastLevel({ contrastLevel: raw });
-      try {
-        await chrome.storage.local.set({ contrastLevel: level });
-        state.contrastLevel = level;
-        renderSettings();
-        showSettingsStatus(
-          level === "off"
-            ? "Contrast guard is off."
-            : `Contrast guard saved (${contrastPrefLabel(level)}).`
-        );
-      } catch (err) {
-        renderSettings();
-        showSettingsStatus(`Could not save: ${(err && err.message) || err}`, true);
-      }
+    for (const [level, btn] of Object.entries(contrastButtons)) {
+      if (!btn) continue;
+      btn.addEventListener("click", async () => {
+        if (state.contrastLevel === level) return;
+        renderContrastControl(level);
+        await saveContrastLevel(level);
+      });
+    }
+    contrastSlider.addEventListener("input", () => {
+      const level = matcher.normalizeSiteContrast(Number(contrastSlider.value));
+      if (level !== null) renderContrastControl(level);
+    });
+    contrastSlider.addEventListener("change", async () => {
+      const level = matcher.normalizeSiteContrast(Number(contrastSlider.value));
+      if (level === null) return;
+      renderContrastControl(level);
+      await saveContrastLevel(level);
     });
     smartIconsToggle.addEventListener("click", async () => {
       const next = !state.smartIcons;

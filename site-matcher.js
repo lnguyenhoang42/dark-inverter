@@ -886,6 +886,8 @@
     if (!item || typeof item !== "object" || !isValidOverrideSelector(item.selector)) return null;
     const out = { selector: item.selector.trim(), action: normalizeOverrideAction(item.action), enabled: item.enabled !== false };
     if (typeof item.tag === "string" && item.tag) out.tag = item.tag.slice(0, 32).toLowerCase();
+    const excludes = normalizeExcludes(item.excludes);
+    if (excludes.length) out.excludes = excludes;
     return out;
   }
 
@@ -1118,6 +1120,13 @@
     return typeof key === "string" && key.length > 0 && key.length <= MAX_PATTERN_LENGTH && parseSitePattern(key).ok;
   }
 
+  /** True when an override under `key` applies to targetUrlStr, honoring its own exceptions. */
+  function matchesOverrideItem(key, item, targetUrlStr) {
+    if (!item || typeof item !== "object") return false;
+    const excludes = Array.isArray(item.excludes) && item.excludes.length ? item.excludes : undefined;
+    return matchesSitePattern(key, targetUrlStr, excludes);
+  }
+
   function normalizeOverrides(raw) {
     const out = {};
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
@@ -1166,11 +1175,13 @@
         action: entry.action,
         enabled: true,
         ...(entry.tag ? { tag: entry.tag } : {}),
+        ...(entry.excludes ? { excludes: entry.excludes } : {}),
       };
     } else {
       if (list.length >= MAX_OVERRIDES_PER_KEY) return { ok: false, error: "Too many overrides for this page." };
       const added = { selector: entry.selector, action: entry.action, enabled: true };
       if (entry.tag) added.tag = entry.tag;
+      if (entry.excludes) added.excludes = entry.excludes;
       list.push(added);
     }
     overrides[key] = list;
@@ -1192,8 +1203,8 @@
   }
 
   /**
-   * Patches one stored override (`action`, `enabled`, `tag`, or a selector rename). Used by the Options
-   * page so its edit/toggle controls share the same validation as add/remove.
+   * Patches one stored override (`action`, `enabled`, `tag`, `excludes`, or a selector rename). Used by
+   * the Options page so its edit/toggle controls share the same validation as add/remove.
    */
   function updateSiteOverride(rawOverrides, key, selector, patch) {
     if (!isValidOverrideKey(key)) return { ok: false, error: "Invalid override key." };
@@ -1221,10 +1232,56 @@
         if (typeof patch.tag === "string" && patch.tag) next.tag = patch.tag.slice(0, 32).toLowerCase();
         else delete next.tag;
       }
+      if (patch.excludes !== undefined) {
+        const excludes = normalizeExcludes(patch.excludes);
+        if (excludes.length) next.excludes = excludes;
+        else delete next.excludes;
+      }
     }
     list[index] = next;
     overrides[key] = list;
     return { ok: true, overrides, item: next };
+  }
+
+  /**
+   * Applies one scope + exception list to a single override under `key`. When the new scope differs,
+   * only that override moves there; conflicting selectors or limits refuse the move instead of
+   * losing entries.
+   */
+  function updateOverrideItemScope(rawOverrides, key, selector, rawNewKey, rawExcludes) {
+    if (!isValidOverrideKey(key)) return { ok: false, error: "Invalid override scope." };
+    if (!isValidOverrideSelector(selector)) return { ok: false, error: "Invalid selector." };
+    const target = selector.trim();
+    const parsed = parseSitePattern(rawNewKey);
+    if (!parsed.ok) return { ok: false, error: parsed.error || "Invalid override scope." };
+    const nextKey = parsed.normalized;
+    const overrides = readOverridesMap(rawOverrides);
+    const list = overrideListFor(overrides, key);
+    const index = list.findIndex((item) => item && item.selector === target);
+    if (index === -1) return { ok: false, error: "Override not found." };
+    const norm = normalizeOverrideItem(list[index]);
+    if (!norm) return { ok: false, error: "Invalid selector." };
+    const excludes = normalizeExcludes(rawExcludes);
+    if (excludes.length) norm.excludes = excludes;
+    else delete norm.excludes;
+    if (nextKey === key) {
+      const updatedList = list.slice();
+      updatedList[index] = norm;
+      overrides[key] = updatedList;
+      return { ok: true, overrides, key: nextKey, selector: target, itemCount: 1 };
+    }
+    const destination = overrideListFor(overrides, nextKey).map(normalizeOverrideItem).filter(Boolean);
+    if (destination.some((item) => item.selector === target)) {
+      return { ok: false, error: `That scope already has an override for ${target}.` };
+    }
+    if (destination.length + 1 > MAX_OVERRIDES_PER_KEY) {
+      return { ok: false, error: "That scope already has too many overrides." };
+    }
+    list.splice(index, 1);
+    if (list.length) overrides[key] = list;
+    else delete overrides[key];
+    overrides[nextKey] = destination.concat(norm);
+    return { ok: true, overrides, key: nextKey, selector: target, movedFrom: key, itemCount: 1 };
   }
 
   /**
@@ -1386,12 +1443,14 @@
     toAsciiHost,
     splitDeepSelector,
     isValidOverrideKey,
+    matchesOverrideItem,
     isValidOverrideSelector,
     normalizeOverrideItem,
     normalizeOverrides,
     upsertSiteOverride,
     removeSiteOverride,
     updateSiteOverride,
+    updateOverrideItemScope,
     buildSettingsExport,
     parseSettingsImport,
     mergeSettingsImport,
