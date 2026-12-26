@@ -430,11 +430,80 @@
   .form-row + .form-row { margin-top: 8px; }
   .input-pattern { flex: 2 1 220px; min-width: 0; }
   .input-tags { flex: 1 1 130px; min-width: 0; }
+  .input-includes { flex: 1 1 190px; min-width: 0; }
   .input-excludes { flex: 1 1 180px; min-width: 0; }
   .input-mode { flex: 0 0 112px; }
   .input-folder { flex: 0 0 150px; }
   .input-action { flex: 0 0 140px; }
   .add-form select, .add-form input { min-width: 0; }
+  /* Token/list inputs for tags, exclusions, and override exceptions. */
+  .token-control { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .token-field {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 5px;
+    min-height: 32px;
+    padding: 3px 6px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--input-bg);
+    color: var(--fg);
+    cursor: text;
+    min-width: 0;
+  }
+  .token-field:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .token-field.has-error { border-color: var(--danger); }
+  .token-chips { display: contents; }
+  .token-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    max-width: 100%;
+    min-width: 0;
+    padding: 1px 2px 1px 8px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--fg);
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+  .token-chip.is-exclude { background: var(--danger-soft); color: var(--danger); }
+  .token-chip.is-include { background: var(--accent-soft); color: var(--fg); border: 1px solid var(--border); padding-left: 7px; }
+  .token-chip-text { min-width: 0; overflow-wrap: anywhere; }
+  .token-chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: inherit;
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .token-chip-remove:hover { background: var(--hover); }
+  .token-chip-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .token-field .token-entry {
+    flex: 1 1 72px;
+    width: auto;
+    min-width: 56px;
+    padding: 2px 1px;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--fg);
+    font-size: 12.5px;
+    line-height: 1.35;
+  }
+  .token-field .token-entry::placeholder { color: var(--muted); }
+  .token-field .token-entry:focus-visible { outline: none; }
+  .token-error { margin: 0; font-size: 11px; color: var(--danger); }
   .tag-filter { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; align-items: center; }
   .tag-filter .lead { font-size: 11px; color: var(--muted); margin-right: 2px; }
   .filter-chip {
@@ -512,6 +581,25 @@
   }
   .card.dragging .drag-handle { cursor: grabbing; }
   .site-pattern { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
+  /* Draggable cards inherit user-select: none; keep displayed patterns selectable. */
+  .site-pattern,
+  .include-chip {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  /* Hide the scheme visually while keeping it in the DOM text for copy/paste. */
+  .pattern-scheme {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
   .tag-list { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
   .mode-badge {
     display: inline-block;
@@ -540,7 +628,18 @@
     color: var(--danger);
     overflow-wrap: anywhere;
   }
-  .exclude-label { font-size: 11px; color: var(--muted); }
+  .include-chip {
+    display: inline-block;
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--input-bg);
+    color: var(--fg);
+    overflow-wrap: anywhere;
+  }
+  .exclude-label,
+  .include-label { font-size: 11px; color: var(--muted); }
   .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; flex-shrink: 0; }
   .site .toggle { margin-right: 4px; }
   .disc {
@@ -632,6 +731,7 @@
     color: var(--muted);
   }
   .scope-field input { flex: 0 0 auto; width: 100%; min-width: 0; }
+  .scope-field .token-control { width: 100%; }
   .scope-edit-form .hint { margin: 0; }
   .scope-edit-form .error-msg { margin: 0; }
   .scope-edit-actions { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -687,7 +787,8 @@
   .unmatched-block { margin-top: 16px; }
   .unmatched-block h3 { margin-top: 0; }
   .site-edit-form { width: 100%; display: flex; flex-direction: column; gap: 8px; }
-  /* In a column flex form, flex-basis becomes height: keep excludes a normal single-line field. */
+  /* In a column flex form, flex-basis becomes height: keep token fields single-line. */
+  .site-edit-form .input-includes,
   .site-edit-form .input-excludes { flex: 0 0 auto; width: 100%; align-self: stretch; }
   .edit-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
   .edit-buttons { display: flex; gap: 6px; }
@@ -958,6 +1059,7 @@
     .view-tab { padding: 6px 8px; }
     .form-row > * { flex: 1 1 100%; }
     .site .actions { width: 100%; }
+    .override .actions { width: 100%; flex-shrink: 1; }
     .logbar .grow { margin-left: 0; }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -982,6 +1084,21 @@
       color: HighlightText;
     }
     .card, .panel, .avail, .problem, .rail, .scope-edit-form, .add-form, .override-manual > details { border: 1px solid CanvasText; }
+    .token-field { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+    .token-field:focus-within { outline-color: Highlight; }
+    .token-field.has-error { border-color: Highlight; }
+    .token-chip,
+    .token-chip.is-exclude,
+    .token-chip.is-include {
+      forced-color-adjust: none;
+      border: 1px solid CanvasText;
+      background: Canvas;
+      color: CanvasText;
+    }
+    .include-chip { forced-color-adjust: none; border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+    .token-chip-remove { forced-color-adjust: none; color: CanvasText; }
+    .token-chip-remove:hover { background: Highlight; color: HighlightText; }
+    .token-chip-remove:focus-visible { outline: 2px solid Highlight; }
     .disc-inline {
       forced-color-adjust: none;
       border: 1px solid ButtonText;
@@ -1090,7 +1207,7 @@
 
         <form id="addSiteForm" class="add-form" novalidate>
           <div class="form-row">
-            <input id="newPattern" class="input-pattern" type="text" placeholder="example.com or https://*.example.com/tag/*" aria-label="Site pattern">
+            <input id="newPattern" class="input-pattern" type="text" placeholder="example.com or *.example.com/tag/*" aria-label="Site pattern">
             <select id="newFolder" class="input-folder" aria-label="Folder"></select>
             <select id="newMode" class="input-mode" aria-label="Theme mode">
               <option value="dynamic">Dynamic</option>
@@ -1100,10 +1217,11 @@
             <button type="submit" class="btn-primary">Add site</button>
           </div>
           <div class="form-row">
-            <input id="newTags" class="input-tags" type="text" placeholder="tags: docs, forum" aria-label="Tags (comma-separated)">
-            <input id="newExcludes" class="input-excludes" type="text" placeholder="Exclude (comma-separated)" aria-label="Exclude paths, subdomains, query params, or hashes">
+            <div id="newTags" class="input-tags"></div>
+            <div id="newIncludes" class="input-includes"></div>
+            <div id="newExcludes" class="input-excludes"></div>
           </div>
-          <p class="hint">Folders organise; tags filter inside the current folder. <code>example.com</code> covers every page, <code>example.com/docs</code> only that path. <strong>Exclude</strong>: <code>/path/*</code>, subdomain, <code>?param=val</code>, <code>#hash</code>.</p>
+          <p class="hint">Press Enter or comma to add each include, tag or exclusion. <strong>Include</strong> adds other patterns or subdomains to this same rule (<code>docs.example.com</code>, <code>*.example.com/path/*</code>). <strong>Exclude</strong>: <code>/path/*</code>, <code>admin.example.com</code> (subdomain), <code>*.example.com</code> (all subdomains), <code>?param=val</code>, <code>#hash</code>. Folders organise; tags filter inside the current folder. Pattern <code>example.com</code> covers every page; <code>*.example.com</code> covers subdomains. Omit <code>https://</code> to match both schemas.</p>
           <p id="addError" class="error-msg" role="alert" hidden></p>
         </form>
 
@@ -1116,7 +1234,7 @@
                 <input id="ovSelector" class="input-pattern" type="text" placeholder="CSS selector, or host >>> inner" aria-label="Override CSS selector">
               </div>
               <div class="form-row">
-                <input id="ovExcludes" class="input-excludes" type="text" placeholder="Except (optional): /admin/*, docs.example.com" aria-label="Override exceptions">
+                <div id="ovExcludes" class="input-excludes"></div>
                 <select id="ovAction" class="input-action" aria-label="Override action">
                   <option value="invert">Invert</option>
                   <option value="keep">Keep original</option>
@@ -1124,7 +1242,7 @@
                 </select>
                 <button type="submit" class="btn-primary">Add override</button>
               </div>
-              <p class="hint">Scope accepts a subdomain, page path, query, or hash (<code>docs.example.com</code>, <code>example.com/docs/*</code>). <strong>Except</strong> skips <code>/path/*</code>, subdomains, queries, or hashes for this override.</p>
+              <p class="hint">Scope accepts a subdomain, page path, query, or hash (<code>docs.example.com</code>, <code>example.com/docs/*</code>). <strong>Except</strong> skips <code>/path/*</code>, <code>admin.example.com</code> (subdomain), <code>*.example.com</code> (all subdomains), <code>?query</code>, or <code>#hash</code> — press Enter or comma to add each one.</p>
               <p id="ovError" class="error-msg" role="alert" hidden></p>
             </form>
           </details>

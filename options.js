@@ -4,6 +4,7 @@
 
   const matcher = globalThis.DarkInverterMatcher;
   const $ = (id) => document.getElementById(id);
+  let tokenFieldSeq = 0;
 
   const versionLabel = $("versionLabel");
   const tabButtons = Array.from(document.querySelectorAll(".view-tab"));
@@ -46,8 +47,9 @@
   const newPattern = $("newPattern");
   const newFolder = $("newFolder");
   const newMode = $("newMode");
-  const newTags = $("newTags");
-  const newExcludes = $("newExcludes");
+  const newTagsSlot = $("newTags");
+  const newIncludesSlot = $("newIncludes");
+  const newExcludesSlot = $("newExcludes");
   const addError = $("addError");
   const tagFilter = $("tagFilter");
   const siteList = $("siteList");
@@ -57,9 +59,66 @@
   const addOverrideForm = $("addOverrideForm");
   const ovOrigin = $("ovOrigin");
   const ovSelector = $("ovSelector");
-  const ovExcludes = $("ovExcludes");
+  const ovExcludesSlot = $("ovExcludes");
   const ovAction = $("ovAction");
   const ovError = $("ovError");
+
+  const siteTagOptions = {
+    kind: "tag",
+    ariaLabel: "Tags",
+    inputLabel: "Add tag",
+    placeholder: "Add tag (Enter)",
+    removeLabel: "Remove tag",
+    maxItems: 12,
+    maxMessage: "Up to 12 tags per site.",
+    invalidMessage: "That tag doesn't look valid.",
+    normalizeToken: (raw) => matcher.normalizeTags([raw])[0] || "",
+  };
+  const siteIncludeOptions = {
+    kind: "include",
+    ariaLabel: "Include",
+    inputLabel: "Add included pattern",
+    placeholder: "Also include: docs.example.com",
+    removeLabel: "Remove included pattern",
+    title: "Press Enter or comma to add another pattern or subdomain for this same site rule",
+    maxItems: 20,
+    maxMessage: "Up to 20 included patterns per site.",
+    invalidMessage: "Use a domain, *.example.com, /path/*, ?query, or #hash.",
+    normalizeToken: (raw) => {
+      const parsed = matcher.parseSitePattern(raw);
+      return parsed.ok ? parsed.normalized : "";
+    },
+  };
+  const siteExcludeOptions = {
+    kind: "exclude",
+    ariaLabel: "Exclude",
+    inputLabel: "Add exclude",
+    placeholder: "Add exclude, e.g. admin.example.com",
+    removeLabel: "Remove exclude",
+    maxItems: 20,
+    maxMessage: "Up to 20 exclusions per site.",
+    invalidMessage: "Use /path/*, admin.example.com, ?query, or #hash.",
+    normalizeToken: (raw) => matcher.normalizeExcludes([raw])[0] || "",
+  };
+  const overrideExcludeOptions = {
+    kind: "exclude",
+    ariaLabel: "Override exceptions",
+    inputLabel: "Add override exception",
+    placeholder: "Add exception: admin.example.com",
+    removeLabel: "Remove exception",
+    maxItems: 20,
+    maxMessage: "Up to 20 exceptions per override.",
+    invalidMessage: "Use /path/*, admin.example.com, ?query, or #hash.",
+    normalizeToken: (raw) => matcher.normalizeExcludes([raw])[0] || "",
+  };
+  const newTagsField = createTokenField({ ...siteTagOptions, id: "newTags", className: "input-tags" });
+  const newIncludesField = createTokenField({ ...siteIncludeOptions, id: "newIncludes", className: "input-includes" });
+  const newExcludesField = createTokenField({ ...siteExcludeOptions, id: "newExcludes", className: "input-excludes" });
+  const ovExcludesField = createTokenField({ ...overrideExcludeOptions, id: "ovExcludes", className: "input-excludes" });
+  if (newTagsSlot) newTagsSlot.replaceWith(newTagsField.element);
+  if (newIncludesSlot) newIncludesSlot.replaceWith(newIncludesField.element);
+  if (newExcludesSlot) newExcludesSlot.replaceWith(newExcludesField.element);
+  if (ovExcludesSlot) ovExcludesSlot.replaceWith(ovExcludesField.element);
 
   const contrastButtons = {
     off: $("contrastOff"),
@@ -250,12 +309,248 @@
   }
 
   function parseExcludes(raw) {
+    const items = Array.isArray(raw) ? raw : String(raw || "").split(",");
     return matcher.normalizeExcludes(
-      String(raw || "")
-        .split(",")
-        .map((s) => s.trim())
+      items
+        .map((s) => String(s).trim())
         .filter(Boolean)
     );
+  }
+
+  /**
+   * Shows a saved pattern without its `https://` prefix while keeping the full text in the DOM,
+   * so selecting and copying the displayed pattern still yields the stored value.
+   */
+  function appendPatternDisplay(container, pattern) {
+    const raw = String(pattern || "");
+    container.dataset.fullPattern = raw;
+    const match = /^https:\/\//i.exec(raw);
+    if (!match) {
+      container.textContent = raw;
+      return;
+    }
+    const scheme = document.createElement("span");
+    scheme.className = "pattern-scheme";
+    scheme.textContent = raw.slice(0, match[0].length);
+    container.append(scheme, document.createTextNode(raw.slice(match[0].length)));
+  }
+
+  /**
+   * Chip/list input for tags, exclusions, and override exceptions. Enter or comma (or paste)
+   * commits typed values; Backspace on an empty entry removes the last chip. Each token is
+   * normalized per item so invalid entries can stay in the entry with an inline error.
+   */
+  function createTokenField(options) {
+    const opts = options || {};
+    const normalizeToken =
+      typeof opts.normalizeToken === "function" ? opts.normalizeToken : (raw) => String(raw).trim();
+    const maxItems = Number.isFinite(opts.maxItems) ? opts.maxItems : Infinity;
+    const invalidMessage = opts.invalidMessage || "That value doesn't look valid.";
+    const maxMessage = opts.maxMessage || "Too many items.";
+
+    const root = document.createElement("div");
+    root.className = "token-control" + (opts.className ? ` ${opts.className}` : "");
+    if (opts.id) root.id = opts.id;
+    root.dataset.tokenKind = opts.kind || "tag";
+
+    const field = document.createElement("div");
+    field.className = "token-field";
+    const chips = document.createElement("div");
+    chips.className = "token-chips";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "token-entry";
+    input.placeholder = opts.placeholder || "";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.title = opts.title || "Press Enter or comma to add";
+    input.setAttribute("aria-label", opts.inputLabel || opts.ariaLabel || "Add item");
+    field.append(chips, input);
+
+    const errorEl = document.createElement("p");
+    errorEl.className = "token-error";
+    errorEl.id = `token-error-${++tokenFieldSeq}`;
+    errorEl.setAttribute("role", "alert");
+    errorEl.hidden = true;
+    input.setAttribute("aria-describedby", errorEl.id);
+    root.append(field, errorEl);
+    if (opts.ariaLabel) {
+      field.setAttribute("role", "group");
+      field.setAttribute("aria-label", opts.ariaLabel);
+    }
+
+    let values = [];
+    const chipClass =
+      opts.kind === "exclude"
+        ? "token-chip is-exclude"
+        : opts.kind === "include"
+          ? "token-chip is-include"
+          : "token-chip";
+
+    const showTokenError = (message) => {
+      errorEl.textContent = message;
+      errorEl.hidden = false;
+      field.classList.add("has-error");
+      input.setAttribute("aria-invalid", "true");
+    };
+    const clearTokenError = () => {
+      errorEl.textContent = "";
+      errorEl.hidden = true;
+      field.classList.remove("has-error");
+      input.removeAttribute("aria-invalid");
+    };
+    const renderChips = () => {
+      chips.replaceChildren();
+      values.forEach((value, index) => {
+        const chip = document.createElement("span");
+        chip.className = chipClass;
+        const text = document.createElement("span");
+        text.className = "token-chip-text";
+        if (opts.kind === "include") appendPatternDisplay(text, value);
+        else text.textContent = value;
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "token-chip-remove";
+        remove.textContent = "×";
+        remove.title = opts.removeLabel || "Remove";
+        remove.setAttribute("aria-label", `${opts.removeLabel || "Remove"} ${value}`);
+        remove.addEventListener("click", () => {
+          values.splice(index, 1);
+          renderChips();
+          clearTokenError();
+          input.focus();
+        });
+        chip.append(text, remove);
+        chips.appendChild(chip);
+      });
+    };
+
+    const splitParts = (raw) =>
+      String(raw || "")
+        .split(/[,\n\r\t]+/)
+        .map((part) => part.trim())
+        .filter(Boolean);
+
+    const ingest = (raw) => {
+      const parts = splitParts(raw);
+      if (!parts.length) {
+        input.value = "";
+        clearTokenError();
+        return true;
+      }
+      const leftover = [];
+      let errorMessage = "";
+      let added = false;
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        const value = normalizeToken(part);
+        if (!value) {
+          if (!errorMessage) errorMessage = invalidMessage;
+          leftover.push(part);
+          continue;
+        }
+        if (values.some((existing) => existing.toLowerCase() === value.toLowerCase())) continue;
+        if (values.length >= maxItems) {
+          if (!errorMessage) errorMessage = maxMessage;
+          leftover.push(...parts.slice(i));
+          break;
+        }
+        values.push(value);
+        added = true;
+      }
+      if (added) renderChips();
+      if (errorMessage) {
+        showTokenError(errorMessage);
+        input.value = leftover.join(", ");
+        return false;
+      }
+      clearTokenError();
+      input.value = "";
+      return true;
+    };
+
+    const commit = () => ingest(input.value);
+    const setValues = (rawList) => {
+      const list = Array.isArray(rawList) ? rawList : splitParts(rawList);
+      values = [];
+      for (const raw of list) {
+        const value = normalizeToken(String(raw));
+        if (!value) continue;
+        if (values.some((existing) => existing.toLowerCase() === value.toLowerCase())) continue;
+        if (values.length >= maxItems) break;
+        values.push(value);
+      }
+      renderChips();
+      input.value = "";
+      clearTokenError();
+    };
+    const clear = () => {
+      values = [];
+      input.value = "";
+      renderChips();
+      clearTokenError();
+    };
+
+    field.addEventListener("click", (e) => {
+      if (e.target === field) input.focus();
+    });
+    root.addEventListener("focusout", (e) => {
+      if (e.relatedTarget && root.contains(e.relatedTarget)) return;
+      if (input.value.trim()) ingest(input.value);
+    });
+    input.addEventListener("input", () => {
+      if (input.value.includes(",") || /[\n\r\t]/.test(input.value)) {
+        ingest(input.value);
+      } else if (field.classList.contains("has-error")) {
+        clearTokenError();
+      }
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Enter") {
+        if (input.value.trim()) {
+          e.preventDefault();
+          e.stopPropagation();
+          ingest(input.value);
+        }
+        return;
+      }
+      if (e.key === ",") {
+        e.preventDefault();
+        ingest(input.value);
+        return;
+      }
+      if (e.key === "Backspace" && input.value === "" && values.length) {
+        e.preventDefault();
+        values.pop();
+        renderChips();
+        clearTokenError();
+        return;
+      }
+      if (e.key === "Escape" && input.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        input.value = "";
+        clearTokenError();
+      }
+    });
+    input.addEventListener("paste", (e) => {
+      const text = e.clipboardData && e.clipboardData.getData("text");
+      if (!text || !/[\n\r\t,]/.test(text)) return;
+      e.preventDefault();
+      const pending = input.value.trim();
+      ingest(pending ? `${pending},${text}` : text);
+    });
+
+    renderChips();
+    return {
+      element: root,
+      getValues: () => values.slice(),
+      setValues,
+      commit,
+      clear,
+      focusInput: () => input.focus(),
+    };
   }
 
   function sameExcludesForItem(item, excludes) {
@@ -750,6 +1045,34 @@
     return patternMatchesUrl(a, wb) || patternMatchesUrl(b, wa);
   }
 
+  function sitePatterns(site) {
+    if (!site) return [];
+    if (typeof matcher.sitePatternList === "function") return matcher.sitePatternList(site);
+    return typeof site.pattern === "string" ? [site.pattern] : [];
+  }
+
+  function siteHasPattern(site, pattern) {
+    return sitePatterns(site).includes(pattern);
+  }
+
+  function siteMatchesUrls(site, urls) {
+    return sitePatterns(site).some((pattern) => urls.some((url) => patternMatchesUrl(pattern, url)));
+  }
+
+  function siteUrlSpecificity(site, urls) {
+    let best = -1;
+    for (const pattern of sitePatterns(site)) {
+      if (urls.some((url) => patternMatchesUrl(pattern, url))) {
+        best = Math.max(best, pattern.replace(/\*/g, "").length);
+      }
+    }
+    return best;
+  }
+
+  function sitePatternSpecificity(site) {
+    return sitePatterns(site).reduce((best, pattern) => Math.max(best, pattern.replace(/\*/g, "").length), 0);
+  }
+
   function siteForOrigin(origin) {
     if (!origin) return null;
     const url = probeUrlForPattern(origin);
@@ -757,14 +1080,13 @@
     const probeUrls = [url];
     const bare = stripWwwHref(url);
     if (bare !== url) probeUrls.push(bare);
-    const candidates = state.sites.filter((site) => {
-      if (site.pattern === origin) return true;
-      return probeUrls.some((u) => patternMatchesUrl(site.pattern, u));
-    });
+    const candidates = state.sites.filter(
+      (site) => siteHasPattern(site, origin) || siteMatchesUrls(site, probeUrls)
+    );
     if (!candidates.length) return null;
-    const exact = candidates.find((site) => site.pattern === origin);
+    const exact = candidates.find((site) => siteHasPattern(site, origin));
     if (exact) return exact;
-    return candidates.slice().sort((a, b) => b.pattern.length - a.pattern.length)[0];
+    return candidates.slice().sort((a, b) => siteUrlSpecificity(b, probeUrls) - siteUrlSpecificity(a, probeUrls))[0];
   }
 
   function resolveOverrideDisplaySite(key) {
@@ -774,17 +1096,21 @@
     const bare = stripWwwHref(url);
     if (bare !== url) probeUrls.push(bare);
     const candidates = state.sites.filter((site) => {
-      if (site.pattern === key) return true;
-      if (probeUrls.some((u) => patternMatchesUrl(site.pattern, u))) return true;
-      const siteUrl = probeUrlForPattern(site.pattern);
-      if (siteUrl && matcher.isValidOverrideKey(key) && patternMatchesUrl(key, siteUrl)) return true;
-      if (siteUrl && matcher.isValidOverrideKey(key) && patternMatchesUrl(key, stripWwwHref(siteUrl))) return true;
+      if (siteHasPattern(site, key)) return true;
+      if (siteMatchesUrls(site, probeUrls)) return true;
+      if (!matcher.isValidOverrideKey(key)) return false;
+      for (const pattern of sitePatterns(site)) {
+        const siteUrl = probeUrlForPattern(pattern);
+        if (siteUrl && patternMatchesUrl(key, siteUrl)) return true;
+        if (siteUrl && patternMatchesUrl(key, stripWwwHref(siteUrl))) return true;
+      }
       return false;
     });
     if (!candidates.length) return null;
-    const exact = candidates.find((site) => site.pattern === key);
+    const exact = candidates.find((site) => siteHasPattern(site, key));
     if (exact) return exact;
-    return candidates.slice().sort((a, b) => b.pattern.length - a.pattern.length)[0];
+    const score = (site) => Math.max(siteUrlSpecificity(site, probeUrls), sitePatternSpecificity(site));
+    return candidates.slice().sort((a, b) => score(b) - score(a))[0];
   }
 
   function overrideKeysForSite(site) {
@@ -1433,7 +1759,7 @@
     const q = state.search.trim().toLowerCase();
     if (q) {
       list = list.filter((site) => {
-        if (site.pattern.toLowerCase().includes(q)) return true;
+        if (sitePatterns(site).some((pattern) => pattern.toLowerCase().includes(q))) return true;
         if (site.tags.some((tag) => tag.toLowerCase().includes(q))) return true;
         const folder = state.folders.find((f) => f.id === site.folderId);
         if (folder && folder.name.toLowerCase().includes(q)) return true;
@@ -1503,18 +1829,14 @@
     patternWrap.type = "text";
     patternWrap.className = "input-pattern";
     patternWrap.value = site.pattern;
-    patternWrap.placeholder = "Domain or URL pattern (e.g. https://*.example.com/tag/*)";
+    patternWrap.placeholder = "Domain or URL pattern (e.g. *.example.com/tag/*)";
     patternWrap.setAttribute("aria-label", "Edit domain or URL pattern");
     patternWrap.dataset.focusKey = form.dataset.focusReturn;
     row.appendChild(patternWrap);
 
-    const tagsWrap = document.createElement("input");
-    tagsWrap.type = "text";
-    tagsWrap.className = "input-tags";
-    tagsWrap.value = site.tags.join(", ");
-    tagsWrap.placeholder = "Tags (comma-separated)";
-    tagsWrap.setAttribute("aria-label", "Edit tags");
-    row.appendChild(tagsWrap);
+    const tagsField = createTokenField({ ...siteTagOptions, className: "input-tags" });
+    tagsField.setValues(site.tags);
+    row.appendChild(tagsField.element);
 
     const folderSelect = document.createElement("select");
     folderSelect.className = "input-folder";
@@ -1549,13 +1871,21 @@
     row.appendChild(modeSelect);
     form.appendChild(row);
 
-    const excludesInput = document.createElement("input");
-    excludesInput.type = "text";
-    excludesInput.className = "input-excludes";
-    excludesInput.value = (site.excludes || []).join(", ");
-    excludesInput.placeholder = "Exclude paths (e.g. /private/*, /admin/*, admin.example.com)";
-    excludesInput.setAttribute("aria-label", "Edit exclude paths");
-    form.appendChild(excludesInput);
+    const includesField = createTokenField({
+      ...siteIncludeOptions,
+      className: "input-includes",
+      ariaLabel: "Included patterns",
+    });
+    includesField.setValues(site.includes || []);
+    form.appendChild(includesField.element);
+
+    const excludesField = createTokenField({
+      ...siteExcludeOptions,
+      className: "input-excludes",
+      ariaLabel: "Exclude paths",
+    });
+    excludesField.setValues(site.excludes || []);
+    form.appendChild(excludesField.element);
 
     const clarityControl = document.createElement("div");
     clarityControl.className = "clarity-control";
@@ -1752,9 +2082,27 @@
         patternWrap.focus();
         return;
       }
-      const nextTags = matcher.normalizeTags(tagsWrap.value);
+      if (!tagsField.commit()) {
+        tagsField.focusInput();
+        return;
+      }
+      if (!includesField.commit()) {
+        includesField.focusInput();
+        return;
+      }
+      if (includesField.getValues().some((value) => value.toLowerCase() === parsed.normalized.toLowerCase())) {
+        showError(errorEl, "That pattern is already this site's main pattern.");
+        includesField.focusInput();
+        return;
+      }
+      if (!excludesField.commit()) {
+        excludesField.focusInput();
+        return;
+      }
+      const nextTags = matcher.normalizeTags(tagsField.getValues());
       const nextMode = matcher.normalizeMode(modeSelect.value);
-      const nextExcludes = parseExcludes(excludesInput.value);
+      const nextIncludes = matcher.normalizeIncludes(includesField.getValues(), parsed.normalized);
+      const nextExcludes = parseExcludes(excludesField.getValues());
       const nextContrast =
         clarityMode === "global"
           ? null
@@ -1779,6 +2127,7 @@
           detect: detectInput.checked,
           contrast: nextContrast,
           excludes: nextExcludes,
+          includes: nextIncludes,
           changedAt: Date.now(),
         };
         const idx = fresh.sites.findIndex((s) => s.pattern === site.pattern);
@@ -2196,7 +2545,7 @@
 
     const patternSpan = document.createElement("span");
     patternSpan.className = "site-pattern";
-    patternSpan.textContent = site.pattern;
+    appendPatternDisplay(patternSpan, site.pattern);
     top.appendChild(patternSpan);
 
     const modeBadge = document.createElement("span");
@@ -2228,6 +2577,19 @@
 
     const tagList = document.createElement("div");
     tagList.className = "tag-list";
+    if (Array.isArray(site.includes) && site.includes.length) {
+      const includeLabel = document.createElement("span");
+      includeLabel.className = "include-label";
+      includeLabel.textContent = "also";
+      tagList.appendChild(includeLabel);
+      for (const included of site.includes) {
+        const chip = document.createElement("span");
+        chip.className = "include-chip";
+        appendPatternDisplay(chip, included);
+        chip.title = `Also applies to ${included}`;
+        tagList.appendChild(chip);
+      }
+    }
     for (const tag of site.tags) {
       const chip = document.createElement("span");
       chip.className = "tag-chip";
@@ -2427,7 +2789,9 @@
     card.addEventListener("pointerdown", (e) => {
       dragBlocked = Boolean(
         state.movingPattern === site.pattern ||
-        e.target.closest("button, input, select, textarea, a, summary, label, .nested, .move-form")
+        e.target.closest(
+          "button, input, select, textarea, a, summary, label, .nested, .move-form, .site-pattern, .include-chip"
+        )
       );
     });
     card.addEventListener("dragstart", (e) => {
@@ -2477,7 +2841,7 @@
 
     const patternSpan = document.createElement("span");
     patternSpan.className = "site-pattern";
-    patternSpan.textContent = key;
+    appendPatternDisplay(patternSpan, key);
     top.appendChild(patternSpan);
 
     const badge = document.createElement("span");
@@ -2612,6 +2976,7 @@
           detect: true,
           contrast: null,
           excludes: [],
+          includes: [],
           changedAt: now,
         });
         existing.add(normalized);
@@ -2854,17 +3219,20 @@
       return input;
     };
     const scopeInput = makeField("Scope", "input-pattern", key, "docs.example.com or example.com/docs/*");
-    const exceptInput = makeField(
-      "Except (optional)",
-      "input-excludes",
-      Array.isArray(item.excludes) ? item.excludes.join(", ") : "",
-      "/admin/*, sub.example.com, ?tab=docs, #setup"
-    );
+    const exceptWrap = document.createElement("div");
+    exceptWrap.className = "scope-field";
+    const exceptLabel = document.createElement("span");
+    exceptLabel.textContent = "Except (optional)";
+    const exceptField = createTokenField({ ...overrideExcludeOptions });
+    exceptField.setValues(Array.isArray(item.excludes) ? item.excludes : []);
+    exceptWrap.append(exceptLabel, exceptField.element);
+    fields.appendChild(exceptWrap);
     form.appendChild(fields);
 
     const hint = document.createElement("p");
     hint.className = "hint";
-    hint.textContent = "Scope and exceptions apply to this override only. Except accepts /path/*, subdomains, ?query, or #hash, comma-separated.";
+    hint.textContent =
+      "Scope and exceptions apply to this override only. Except skips /path/*, admin.example.com (subdomain), *.example.com (all subdomains), ?query, or #hash — press Enter or comma to add each one.";
     form.appendChild(hint);
 
     const errorEl = document.createElement("p");
@@ -2904,7 +3272,6 @@
       scopeInput.removeAttribute("aria-invalid");
       showError(errorEl, "");
     });
-    exceptInput.addEventListener("input", () => showError(errorEl, ""));
     form.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -2921,8 +3288,12 @@
         scopeInput.focus();
         return;
       }
+      if (!exceptField.commit()) {
+        exceptField.focusInput();
+        return;
+      }
       const nextKey = parsed.normalized;
-      const nextExcludes = parseExcludes(exceptInput.value);
+      const nextExcludes = parseExcludes(exceptField.getValues());
       if (nextKey === key && sameExcludesForItem(item, nextExcludes)) {
         close(true);
         showLibraryStatus("Override scope is unchanged.");
@@ -3255,9 +3626,27 @@
       newPattern.focus();
       return;
     }
-    const tags = matcher.normalizeTags(newTags.value);
+    if (!newTagsField.commit()) {
+      newTagsField.focusInput();
+      return;
+    }
+    if (!newIncludesField.commit()) {
+      newIncludesField.focusInput();
+      return;
+    }
+    if (newIncludesField.getValues().some((value) => value.toLowerCase() === parsed.normalized.toLowerCase())) {
+      showError(addError, "That pattern is already the site's main pattern.");
+      newIncludesField.focusInput();
+      return;
+    }
+    if (!newExcludesField.commit()) {
+      newExcludesField.focusInput();
+      return;
+    }
+    const tags = matcher.normalizeTags(newTagsField.getValues());
     const mode = matcher.normalizeMode(newMode.value);
-    const excludes = parseExcludes(newExcludes.value);
+    const includes = matcher.normalizeIncludes(newIncludesField.getValues(), parsed.normalized);
+    const excludes = parseExcludes(newExcludesField.getValues());
     const pickedFolder = newFolder.value;
     try {
       const fresh = await loadSitesAndFoldersFresh();
@@ -3277,14 +3666,16 @@
           detect: true,
           contrast: null,
           excludes,
+          includes,
           changedAt: Date.now(),
         },
       ];
       await persistSitesAndFolders(nextSites, fresh.folders);
       showError(addError, "");
       newPattern.value = "";
-      newTags.value = "";
-      newExcludes.value = "";
+      newTagsField.clear();
+      newIncludesField.clear();
+      newExcludesField.clear();
       state.addFolderChoice = null;
       state.editingPattern = null;
       if (state.activeTag && !tags.some((t) => t.toLowerCase() === state.activeTag)) state.activeTag = null;
@@ -3327,7 +3718,11 @@
       return;
     }
     const action = ovAction.value === "keep" || ovAction.value === "contrast" ? ovAction.value : "invert";
-    const excludes = parseExcludes(ovExcludes.value);
+    if (!ovExcludesField.commit()) {
+      ovExcludesField.focusInput();
+      return;
+    }
+    const excludes = parseExcludes(ovExcludesField.getValues());
     try {
       const result = await mutateOverride("add", key, selector, { selector, action, excludes });
       if (!result.ok) {
@@ -3344,7 +3739,7 @@
       showError(ovError, "");
       ovOrigin.value = "";
       ovSelector.value = "";
-      ovExcludes.value = "";
+      ovExcludesField.clear();
       await refreshAll();
       showLibraryStatus(`Added element override for ${key}.`);
     } catch (err) {
@@ -4200,6 +4595,24 @@
   }
 
   function wireEvents() {
+    // Copying a displayed pattern without its visually hidden `https://` still yields the full value.
+    document.addEventListener("copy", (e) => {
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
+      const range = selection.getRangeAt(0);
+      const startEl =
+        range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+      const patternEl = startEl && startEl.closest ? startEl.closest("[data-full-pattern]") : null;
+      if (!patternEl || !patternEl.contains(range.endContainer)) return;
+      const full = patternEl.dataset.fullPattern || "";
+      const visible = full.replace(/^https:\/\//i, "");
+      if (full === visible || selection.toString().trim() !== visible) return;
+      if (e.clipboardData) {
+        e.clipboardData.setData("text/plain", full);
+        e.preventDefault();
+      }
+    });
+
     // Tabs: click + roving arrow keys.
     tabButtons.forEach((btn, index) => {
       btn.addEventListener("click", () => activateView(btn.dataset.view));

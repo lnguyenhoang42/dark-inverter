@@ -178,7 +178,8 @@
         prev.mode !== site.mode ||
         prev.detect !== site.detect ||
         prev.contrast !== site.contrast ||
-        JSON.stringify(prev.excludes) !== JSON.stringify(site.excludes)
+        JSON.stringify(prev.excludes) !== JSON.stringify(site.excludes) ||
+        JSON.stringify(prev.includes) !== JSON.stringify(site.includes)
       ) {
         changed.add(site.pattern);
       }

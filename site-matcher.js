@@ -12,6 +12,7 @@
   const MAX_TAG_LENGTH = 32;
   const MAX_TAGS_PER_SITE = 12;
   const MAX_EXCLUDES_PER_SITE = 20;
+  const MAX_INCLUDES_PER_SITE = 20;
   const MAX_EXCLUDE_LENGTH = 256;
   const ALLOWED_SCHEMES = new Set(["http:", "https:", "*:"]);
   const ALL_DIGITS_HOST_RE = /^\d+(?:\.\d+)*$/;
@@ -395,6 +396,32 @@
     return out;
   }
 
+  /**
+   * Additional site patterns that share one rule's settings, tags, excludes and clarity. Each item is
+   * validated like a primary pattern; duplicates and a repeat of the primary pattern are dropped.
+   */
+  function normalizeIncludes(rawIncludes, primaryPattern) {
+    const items = Array.isArray(rawIncludes)
+      ? rawIncludes
+      : typeof rawIncludes === "string"
+        ? rawIncludes.split(",")
+        : [];
+    const seen = new Set();
+    if (typeof primaryPattern === "string" && primaryPattern) seen.add(primaryPattern);
+    const out = [];
+    for (const item of items) {
+      if (typeof item !== "string") continue;
+      const parsed = parseSitePattern(item);
+      if (!parsed.ok) continue;
+      const key = parsed.normalized;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(key);
+      if (out.length >= MAX_INCLUDES_PER_SITE) break;
+    }
+    return out;
+  }
+
   const MAX_FOLDER_NAME_LENGTH = 60;
   const MAX_FOLDER_ID_LENGTH = 64;
   const MAX_FOLDERS = 200;
@@ -432,7 +459,7 @@
     if (typeof entry === "string") {
       const normalized = normalizePatternString(entry);
       return normalized
-        ? { pattern: normalized, folderId: null, tags: [], mode: "dynamic", detect: true, contrast: null, excludes: [] }
+        ? { pattern: normalized, folderId: null, tags: [], mode: "dynamic", detect: true, contrast: null, excludes: [], includes: [] }
         : null;
     }
     if (entry && typeof entry === "object" && typeof entry.pattern === "string") {
@@ -446,6 +473,7 @@
         detect: normalizeDetect(entry.detect),
         contrast: normalizeSiteContrast(entry.contrast),
         excludes: normalizeExcludes(entry.excludes),
+        includes: normalizeIncludes(entry.includes, normalized),
       };
     }
     return null;
@@ -465,6 +493,7 @@
         if (normalized.contrast !== null) existing.contrast = normalized.contrast;
         if (!existing.folderId && normalized.folderId) existing.folderId = normalized.folderId;
         existing.excludes = normalizeExcludes([...existing.excludes, ...normalized.excludes]);
+        existing.includes = normalizeIncludes([...existing.includes, ...normalized.includes], existing.pattern);
       } else {
         byPattern.set(normalized.pattern, normalized);
       }
@@ -638,9 +667,24 @@
     return true;
   }
 
+  function sitePatternList(site) {
+    const out = [];
+    if (!site || typeof site.pattern !== "string") return out;
+    out.push(site.pattern);
+    if (Array.isArray(site.includes)) {
+      for (const inc of site.includes) {
+        if (typeof inc === "string" && inc && !out.includes(inc)) out.push(inc);
+      }
+    }
+    return out;
+  }
+
   function matchesSiteEntry(site, targetUrlStr) {
     if (!site || typeof site.pattern !== "string") return false;
-    return matchesSitePattern(site.pattern, targetUrlStr, site.excludes);
+    for (const pattern of sitePatternList(site)) {
+      if (matchesSitePattern(pattern, targetUrlStr, site.excludes)) return true;
+    }
+    return false;
   }
 
   // Normalizing the stored site list allocates a Map plus one entry per site, and every matcher call
@@ -669,15 +713,22 @@
     return findMatchingSites(rawSites, targetUrlStr).length > 0;
   }
 
-  /** Most specific matching site entry (longest pattern without wildcards), or null. */
+  /** Most specific matching site entry (longest matching pattern without wildcards), or null. */
   function resolveSiteEntry(rawSites, targetUrlStr) {
     const matched = findMatchingSites(rawSites, targetUrlStr);
     if (!matched.length) return null;
     let best = matched[0];
-    for (let i = 1; i < matched.length; i++) {
-      const curScore = matched[i].pattern.replace(/\*/g, "").length;
-      const bestScore = best.pattern.replace(/\*/g, "").length;
-      if (curScore > bestScore) best = matched[i];
+    let bestScore = -1;
+    for (const site of matched) {
+      let score = -1;
+      for (const pattern of sitePatternList(site)) {
+        if (!matchesSitePattern(pattern, targetUrlStr, site.excludes)) continue;
+        score = Math.max(score, pattern.replace(/\*/g, "").length);
+      }
+      if (score > bestScore) {
+        best = site;
+        bestScore = score;
+      }
     }
     return best;
   }
@@ -725,8 +776,11 @@
           next.push(s);
           continue;
         }
-        const parsed = parseSitePattern(s.pattern);
-        if (!parsed.ok || !parsed.host.includes("*")) continue; // rule only covers this host: remove it
+        const patterns = sitePatternList(s);
+        const parsedPatterns = patterns.map((pattern) => parseSitePattern(pattern)).filter((parsed) => parsed.ok);
+        const onlyThisExactHost =
+          parsedPatterns.length === 1 && !parsedPatterns[0].host.includes("*");
+        if (onlyThisExactHost) continue; // rule only covers this host: remove it
         const excludes = normalizeExcludes([...s.excludes, hostname]);
         // Exclude list full: fall back to removing the rule so the toggle still works
         if (excludes.some((ex) => ex.toLowerCase() === hostname)) next.push({ ...s, excludes });
@@ -738,13 +792,15 @@
     let restored = false;
     const next = normalized.map((s) => {
       const excludes = s.excludes.filter((ex) => ex.toLowerCase() !== hostname);
-      if (excludes.length === s.excludes.length || !matchesSitePattern(s.pattern, targetUrlStr, excludes)) return s;
+      if (excludes.length === s.excludes.length) return s;
+      const candidate = { ...s, excludes };
+      if (!matchesSiteEntry(candidate, targetUrlStr)) return s;
       restored = true;
-      return { ...s, excludes };
+      return candidate;
     });
     if (restored) return next;
     const origin = new URL(targetUrlStr).origin;
-    return [...normalized, { pattern: origin, tags: [], mode: normalizeMode(defaultMode), detect: true, contrast: null, excludes: [] }];
+    return [...normalized, { pattern: origin, tags: [], mode: normalizeMode(defaultMode), detect: true, contrast: null, excludes: [], includes: [] }];
   }
 
   function setSiteModeForUrl(rawSites, targetUrlStr, mode) {
@@ -759,7 +815,7 @@
       );
     }
     const origin = new URL(targetUrlStr).origin;
-    return [...normalized, { pattern: origin, tags: [], mode: nextMode, detect: true, contrast: null, excludes: [] }];
+    return [...normalized, { pattern: origin, tags: [], mode: nextMode, detect: true, contrast: null, excludes: [], includes: [] }];
   }
 
   function toChromeMatchHost(host) {
@@ -784,33 +840,35 @@
     const conditionalSet = new Set();
 
     for (const site of sites) {
-      const parsed = parseSitePattern(site.pattern);
-      if (!parsed.ok) continue;
-
-      const chromeScheme = parsed.scheme === "*:" ? "*" : parsed.scheme.slice(0, -1);
-      const { chromeHost, exactHost } = toChromeMatchHost(parsed.host);
       const hasExcludes = Array.isArray(site.excludes) && site.excludes.length > 0;
-      const isIpv6Host = parsed.host.startsWith("[");
-      // Skip dark preload shield for excluded paths, Light mode, or patterns Chrome cannot match exactly
-      const canPreloadDirectly =
-        exactHost && !isIpv6Host && !parsed.port && !parsed.query && !parsed.hash && !hasExcludes && site.mode !== "light";
+      for (const patternStr of sitePatternList(site)) {
+        const parsed = parseSitePattern(patternStr);
+        if (!parsed.ok) continue;
 
-      if (canPreloadDirectly) {
-        if (!parsed.path) {
-          preloadSet.add(`${chromeScheme}://${chromeHost}/*`);
-        } else if (parsed.path.includes("*")) {
-          preloadSet.add(`${chromeScheme}://${chromeHost}${parsed.path}`);
-          if (!parsed.path.endsWith("*")) {
-            preloadSet.add(`${chromeScheme}://${chromeHost}${parsed.path}?*`);
+        const chromeScheme = parsed.scheme === "*:" ? "*" : parsed.scheme.slice(0, -1);
+        const { chromeHost, exactHost } = toChromeMatchHost(parsed.host);
+        const isIpv6Host = parsed.host.startsWith("[");
+        // Skip dark preload shield for excluded paths, Light mode, or patterns Chrome cannot match exactly
+        const canPreloadDirectly =
+          exactHost && !isIpv6Host && !parsed.port && !parsed.query && !parsed.hash && !hasExcludes && site.mode !== "light";
+
+        if (canPreloadDirectly) {
+          if (!parsed.path) {
+            preloadSet.add(`${chromeScheme}://${chromeHost}/*`);
+          } else if (parsed.path.includes("*")) {
+            preloadSet.add(`${chromeScheme}://${chromeHost}${parsed.path}`);
+            if (!parsed.path.endsWith("*")) {
+              preloadSet.add(`${chromeScheme}://${chromeHost}${parsed.path}?*`);
+            }
+          } else {
+            const prefix = parsed.path.endsWith("/") ? parsed.path.slice(0, -1) : parsed.path;
+            preloadSet.add(`${chromeScheme}://${chromeHost}${prefix}`);
+            preloadSet.add(`${chromeScheme}://${chromeHost}${prefix}?*`);
+            preloadSet.add(`${chromeScheme}://${chromeHost}${prefix}/*`);
           }
         } else {
-          const prefix = parsed.path.endsWith("/") ? parsed.path.slice(0, -1) : parsed.path;
-          preloadSet.add(`${chromeScheme}://${chromeHost}${prefix}`);
-          preloadSet.add(`${chromeScheme}://${chromeHost}${prefix}?*`);
-          preloadSet.add(`${chromeScheme}://${chromeHost}${prefix}/*`);
+          conditionalSet.add(`${chromeScheme}://${chromeHost}/*`);
         }
-      } else {
-        conditionalSet.add(`${chromeScheme}://${chromeHost}/*`);
       }
     }
 
@@ -926,6 +984,7 @@
         detect: site.detect,
         contrast: site.contrast,
         excludes: site.excludes,
+        includes: site.includes,
       });
       meta[site.pattern] = { tags: site.tags, folderId: site.folderId };
     }
@@ -968,6 +1027,7 @@
         detect: site.detect,
         contrast: site.contrast,
         excludes: site.excludes,
+        includes: site.includes,
       });
       siteMeta[site.pattern] = {
         tags: site.tags.length ? site.tags : prev ? prev.tags : [],
@@ -1463,6 +1523,8 @@
     resolveContrastLevel,
     contrastLevelToRatio,
     normalizeExcludes,
+    normalizeIncludes,
+    sitePatternList,
     normalizeFolderId,
     normalizeFolders,
     normalizeSiteMeta,

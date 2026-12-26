@@ -995,7 +995,8 @@ async function saveCombinedSites(previousSites, nextSites) {
       prev.mode !== site.mode ||
       prev.detect !== site.detect ||
       prev.contrast !== site.contrast ||
-      JSON.stringify(prev.excludes) !== JSON.stringify(site.excludes)
+      JSON.stringify(prev.excludes) !== JSON.stringify(site.excludes) ||
+      JSON.stringify(prev.includes) !== JSON.stringify(site.includes)
     ) {
       changed.add(site.pattern);
     }
@@ -1205,7 +1206,7 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
     const prev = changes.darkSites.oldValue;
     const next = changes.darkSites.newValue;
     const rulesKey = (list) => JSON.stringify(matcher.normalizeSites(list).map((s) => [
-      s.pattern, s.mode, s.detect, s.contrast, s.excludes,
+      s.pattern, s.mode, s.detect, s.contrast, s.excludes, s.includes,
     ]));
     // Folder/tag edits live in siteMeta now, but guard here too: a write that leaves the rules
     // identical must not re-register content scripts or broadcast a sync to content scripts.
