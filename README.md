@@ -19,22 +19,6 @@ Switch any site's theme cleanly with one click — powered by a semantic **Dynam
 - **React-hydration-safe Dynamic mode and Fandom contrast:** document-level Dynamic CSS now uses constructed adopted stylesheets instead of inserting `<style>` nodes into the page, so React hydration keeps matching, and Fandom wikis get a dimmed wallpaper with readable header text in dark mode.
 - **Library fixes:** the override enable switch no longer overlaps **Rename**, and narrow layouts wrap override actions cleanly.
 
-## What's new in 2.3.1
-
-- **Removed the page testing bridge:** the Options toggle, stored preference, and page-facing `dark-inverter:command` event are gone. Overrides are managed from the element picker and Options only.
-- **Hardened cross-origin theming:** cross-origin stylesheets are now fetched, color-rewritten, and applied entirely inside the background worker with `chrome.scripting.insertCSS` (user origin). Raw cross-origin CSS never enters the content script or the page DOM/CSSOM. Fetches refuse redirects, honor `Cross-Origin-Resource-Policy`, and block wildcard-DNS loopback services and embedded-IPv4 address tricks.
-- **Faster, quieter Smart Icon sampling:** loaded same-origin and CORS-enabled cross-origin images are sampled in-page without extra requests; images that have not loaded yet wait for `load`, and broken or blocked images are skipped.
-
-## What's new in 2.3.0
-
-- **Redesigned Options:** a Library with folders, tags, search, and **List / Cards** layouts; settings, Problems, and Updates are tabs in one place. The compact List layout fits many more sites on screen, and sites without overrides no longer take an extra row.
-- **Drag-and-drop folders:** drag a saved site onto any folder in the rail (or onto Uncategorised) to move it, drag folders by their hover grip to reorder them, and **Move…** remains for keyboard and touch. Options remembers the last selected folder and falls back to All sites if that folder no longer exists.
-- **Nested element overrides:** overrides are grouped under their site with applied / not-found status, edit, rename, retest, and remove actions.
-- **Problems view:** recent apply failures and overrides whose selector no longer matches are collected in one place, with copy/download diagnostics and 7-day retention.
-- **Updates view:** optional on-demand or automatic GitHub release checks (off by default) with release notes shown in place.
-- **Storage v3:** automatic migration splits site rules from tags/folder metadata and never loses existing sites or overrides.
-- **New extension icon:** the Dark Inverter emblem now appears in the toolbar and Extensions page.
-
 ---
 
 ## Setup
