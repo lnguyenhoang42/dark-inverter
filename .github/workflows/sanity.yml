@@ -1,0 +1,111 @@
+name: "Sanity"
+
+on:
+  push:
+    branches: [ main, test-branch ]
+  pull_request:
+    branches: [ main, test-branch ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sanity:
+    name: Sanity checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Syntax-check JavaScript
+        run: |
+          for f in *.js; do
+            node --check "$f"
+          done
+      - name: Validate manifest and local references
+        run: |
+          node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const root = process.cwd();
+          const fail = (message) => {
+            console.error(`::error::${message}`);
+            process.exitCode = 1;
+          };
+          const checkFile = (ref, source) => {
+            if (typeof ref !== "string" || !ref || /^[a-z]+:/i.test(ref) || ref.startsWith("/") || ref.includes("..")) {
+              fail(`${source}: invalid local file reference ${JSON.stringify(ref)}`);
+              return;
+            }
+            if (!fs.existsSync(path.join(root, ref))) {
+              fail(`${source}: missing file ${ref}`);
+            }
+          };
+
+          let manifest = null;
+          try {
+            manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+          } catch (error) {
+            fail(`manifest.json: ${error.message}`);
+          }
+
+          if (manifest) {
+            if (manifest.manifest_version !== 3) {
+              fail("manifest.json: manifest_version must be 3");
+            }
+            if (typeof manifest.name !== "string" || !manifest.name.trim()) {
+              fail("manifest.json: missing name");
+            }
+            if (typeof manifest.version !== "string" || !/^\d+(\.\d+){0,3}$/.test(manifest.version)) {
+              fail("manifest.json: invalid version");
+            }
+            for (const [size, icon] of Object.entries(manifest.icons || {})) {
+              checkFile(icon, `manifest.json icons[${size}]`);
+            }
+            for (const [size, icon] of Object.entries(manifest.action?.default_icon || {})) {
+              checkFile(icon, `manifest.json action.default_icon[${size}]`);
+            }
+            const refs = [
+              ["background.service_worker", manifest.background?.service_worker],
+              ["action.default_popup", manifest.action?.default_popup],
+              ["options_ui.page", manifest.options_ui?.page],
+            ];
+            for (const [label, ref] of refs) {
+              if (!ref) {
+                fail(`manifest.json: missing ${label}`);
+              } else {
+                checkFile(ref, `manifest.json ${label}`);
+              }
+            }
+            for (const page of [manifest.action?.default_popup, manifest.options_ui?.page].filter(Boolean)) {
+              const pagePath = path.join(root, page);
+              if (!fs.existsSync(pagePath)) continue;
+              const html = fs.readFileSync(pagePath, "utf8");
+              for (const match of html.matchAll(/\b(?:src|href)\s*=\s*["']([^"']+)["']/gi)) {
+                const ref = match[1];
+                if (/^(?:https?:|data:|mailto:|#)/i.test(ref)) continue;
+                checkFile(ref, page);
+              }
+            }
+          }
+
+          if (fs.existsSync("background.js")) {
+            const source = fs.readFileSync("background.js", "utf8");
+            for (const call of source.matchAll(/importScripts\(([^)]*)\)/g)) {
+              for (const arg of call[1].matchAll(/["']([^"']+)["']/g)) {
+                checkFile(arg[1], "background.js importScripts");
+              }
+            }
+          }
+          NODE
+      - name: Reject innerHTML usage
+        run: |
+          if grep -Rn --exclude-dir=.git --include='*.js' --include='*.html' 'innerHTML' .; then
+            echo "innerHTML is not allowed; use textContent or DOM APIs."
+            exit 1
+          fi
