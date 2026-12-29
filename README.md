@@ -9,15 +9,12 @@ Switch any site's theme cleanly with one click — powered by a semantic **Dynam
 
 ---
 
-## What's new in 2.3.2
+## What's new in 2.3.3
 
-- **Popup clarity slider markers:** AA and AAA threshold lines and labels now sit inside the clarity slider track.
-- **Settings-style per-site clarity:** the site editor's **Clarity for this site** control now uses the same **Global / Off / AA / AAA** presets, 3:1–18:1 slider, readout, and AA/AAA marks as Settings → Contrast guard.
-- **Per-override scope and exceptions:** every element override can now get its own scope pattern and **Except** chips without affecting the other overrides on that site. Rows are grouped by scope, and a moved override follows the site rule that covers it (including Include patterns).
-- **Folder drag sorting and remembered Library selection:** drag folders by their hover grip to reorder them, drag a site onto a folder to move it, and Options remembers the last selected rail view or folder (falling back to All sites if a remembered folder was deleted).
-- **Include patterns and chip inputs:** Tag, Include, and Exclude fields (and override Except fields) now use removable chips — press Enter or comma to add one. **Include** lets one site rule cover extra patterns or subdomains, such as `drive.google.com` with `docs.google.com` and `translate.google.com`, sharing its mode, clarity, toggle, and exclusions. Library cards hide a leading `https://` from saved patterns for compact display while copy, edit, and export keep the full stored URL.
-- **React-hydration-safe Dynamic mode and Fandom contrast:** document-level Dynamic CSS now uses constructed adopted stylesheets instead of inserting `<style>` nodes into the page, so React hydration keeps matching, and Fandom wikis get a dimmed wallpaper with readable header text in dark mode.
-- **Library fixes:** the override enable switch no longer overlaps **Rename**, and narrow layouts wrap override actions cleanly.
+- **Popup and Options polish:** consistent hover, active, and focus-visible states, clearer focus rings, and forced-colors support for selected controls and switches.
+- **Accessibility improvements:** Clarity slider updates now announce the active ratio, rule hints are exposed as status text, and **Copy diagnostic log** is disabled on unsupported pages.
+- **Popup and update reliability:** rapid Clarity changes no longer revert to an earlier selection, and update checks enforce their timeout through the response body and no longer cache failed badge checks.
+- **Faster rule matching:** parsed URL and pattern results are cached and reused across matching and resolution.
 
 ---
 
