@@ -147,6 +147,7 @@
     gap: 6px;
   }
   .view-tab:hover { background: var(--hover); color: var(--fg); }
+  .view-tab:active { background: var(--hover); color: var(--fg); }
   .view-tab[aria-selected="true"] { background: var(--accent-soft); color: var(--fg); font-weight: 600; }
   .pill-count {
     font-size: 11px;
@@ -172,6 +173,7 @@
     white-space: nowrap;
   }
   .btn-primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
+  .btn-primary:active:not(:disabled) { background: var(--accent-fill-hover); }
   .btn-primary.btn-sm, .btn-secondary.btn-sm { padding: 4px 9px; font-size: 12px; }
   .btn-secondary {
     background: transparent;
@@ -194,7 +196,12 @@
     border-radius: 4px;
     white-space: nowrap;
   }
-  .btn-ghost:hover:not(:disabled) { background: var(--accent-soft); }
+  /* Accent text on --accent-soft is only 3.2–4.1:1; switch to --fg on hover/active. */
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--fg);
+    text-decoration: underline;
+  }
   .btn-danger {
     background: none;
     border: none;
@@ -205,9 +212,10 @@
     border-radius: 4px;
     white-space: nowrap;
   }
-  .btn-danger:hover:not(:disabled) { background: var(--danger-soft); }
+  .btn-danger:hover:not(:disabled) { background: var(--danger-soft); text-decoration: underline; }
   .btn-ghost:active:not(:disabled), .btn-danger:active:not(:disabled),
   .btn-secondary:active:not(:disabled) { background: var(--hover); }
+  .btn-ghost:active:not(:disabled) { color: var(--fg); }
 
   /* One switch design across popup and Options: 36x20 pill track, 16px round knob. */
   .toggle {
@@ -223,6 +231,8 @@
     flex-shrink: 0;
   }
   .toggle.on { background: var(--track-on); }
+  .toggle:hover:not(:disabled) { box-shadow: 0 0 0 2px var(--accent-soft); }
+  .toggle:active:not(:disabled) { box-shadow: 0 0 0 3px var(--accent-soft); }
   .toggle:disabled { opacity: 0.45; cursor: not-allowed; }
   .toggle::after {
     content: "";
@@ -326,6 +336,7 @@
     text-align: left;
   }
   .rail-item:hover { background: var(--hover); }
+  .rail-item:active { background: var(--hover); }
   .rail-item .rail-drag-handle {
     width: 0;
     margin-left: 0;
@@ -515,10 +526,16 @@
     font-size: 12px;
     cursor: pointer;
   }
-  .filter-chip:hover { background: var(--hover); }
+  .filter-chip:hover:not(:disabled) { background: var(--hover); }
+  .filter-chip:active:not(:disabled) { background: var(--accent-soft); }
   .filter-chip[aria-pressed="true"] {
     background: var(--accent-fill);
     border-color: var(--accent-fill);
+    color: var(--on-accent);
+  }
+  .filter-chip[aria-pressed="true"]:active:not(:disabled) {
+    background: var(--accent-fill-hover);
+    border-color: var(--accent-fill-hover);
     color: var(--on-accent);
   }
 
@@ -833,8 +850,15 @@
     border-right: 1px solid var(--border-subtle);
   }
   .seg button:last-child { border-right: none; }
-  .seg button:hover { background: var(--hover); color: var(--fg); }
+  .seg button:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+  .seg button:active:not(:disabled):not([aria-pressed="true"]) { background: var(--accent-soft); color: var(--fg); }
+  /* Keep the global focus ring inside the clipped segmented control. */
+  .seg button:focus-visible { position: relative; z-index: 1; outline-offset: -2px; }
   .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--fg); font-weight: 600; }
+  .seg button[aria-pressed="true"]:active:not(:disabled) {
+    background: var(--accent-fill-hover);
+    color: var(--on-accent);
+  }
   .problem {
     display: flex;
     gap: 11px;
@@ -1074,6 +1098,20 @@
     .toggle.skip-toggle::before { top: 4px; left: 4px; forced-color-adjust: none; background-color: Canvas; }
     .toggle.skip-toggle.on::before { background-color: Highlight; }
     .btn-primary { border: 1px solid ButtonText; }
+    .toggle:active:not(:disabled),
+    .btn-primary:active:not(:disabled),
+    .btn-secondary:active:not(:disabled),
+    .btn-ghost:active:not(:disabled),
+    .btn-danger:active:not(:disabled),
+    .filter-chip:active:not(:disabled),
+    .seg button:active:not(:disabled),
+    .view-tab:active,
+    .rail-item:active { outline: 2px solid Highlight; outline-offset: -2px; }
+    .toggle.on:active:not(:disabled),
+    .filter-chip[aria-pressed="true"]:active:not(:disabled),
+    .seg button[aria-pressed="true"]:active:not(:disabled),
+    .view-tab[aria-selected="true"]:active,
+    .rail-item[aria-current="true"]:active { outline-color: HighlightText; }
     .filter-chip[aria-pressed="true"],
     .view-tab[aria-selected="true"],
     .rail-item[aria-current="true"],

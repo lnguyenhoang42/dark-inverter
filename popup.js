@@ -59,6 +59,11 @@
     }, delayMs);
   }
 
+  /** Cancels an older storage-triggered refresh so it cannot overwrite a newer local choice. */
+  function beginLocalChange() {
+    refreshSeq++;
+  }
+
   function setSwitchVisual(btn, isOn) {
     btn.classList.toggle("on", isOn);
     btn.setAttribute("aria-checked", isOn ? "true" : "false");
@@ -109,7 +114,9 @@
     for (const [key, btn] of Object.entries(contrastBtns)) {
       btn.setAttribute("aria-pressed", key === activeKey ? "true" : "false");
     }
-    contrastValueEl.textContent = formatContrastReadout(level);
+    const readout = formatContrastReadout(level);
+    contrastValueEl.textContent = readout;
+    contrastSlider.setAttribute("aria-valuetext", readout);
     if (ratio > 0) {
       const sliderVal = Math.min(18, Math.max(3, ratio));
       // Thumb center along the full track: 8px thumb inset + (width - 16px) * fraction.
@@ -394,6 +401,7 @@
       modeLightBtn.disabled = true;
       detectBtn.disabled = true;
       pickBtn.disabled = true;
+      diagBtn.disabled = true;
       setSwitchVisual(toggleBtn, false);
       setRuleHint("Unavailable on this page");
       return;
@@ -404,13 +412,13 @@
     modeInvertBtn.disabled = false;
     modeLightBtn.disabled = false;
     pickBtn.disabled = false;
+    diagBtn.disabled = false;
 
-    const matched = matcher.findMatchingSites(darkSites, tab.url);
-    const active = matched.length > 0;
+    const best = matcher.resolveSiteEntry(darkSites, tab.url);
+    const active = Boolean(best);
     activeSiteMatched = active;
     setSwitchVisual(toggleBtn, active);
 
-    const best = matcher.resolveSiteEntry ? matcher.resolveSiteEntry(darkSites, tab.url) : matched[0] || null;
     const settings = best ? { mode: best.mode, detect: best.detect, contrast: best.contrast } : null;
     const effectiveContrast = matcher.resolveContrastLevel(stored, settings ? settings.contrast : null);
     const effectiveMode = settings ? settings.mode : selectedMode;
@@ -464,12 +472,14 @@
   toggleBtn.addEventListener("click", async () => {
     const tab = await getActiveTab();
     if (!tab?.url || !matcher.isHttpUrl(tab.url)) return;
+    beginLocalChange();
     await updateSites((sites) => matcher.toggleSiteForUrl(sites, tab.url, selectedMode));
     await refreshState();
     scheduleRefresh(300);
   });
 
   async function onSelectMode(mode) {
+    beginLocalChange();
     setModeVisual(mode);
     const tab = await getActiveTab();
     if (!tab?.url || !matcher.isHttpUrl(tab.url)) return;
@@ -489,6 +499,7 @@
     const settings = matcher.resolveSiteSettings(previous, tab.url);
     if (!settings) return;
     const nextDetect = !settings.detect;
+    beginLocalChange();
     setSwitchVisual(detectBtn, nextDetect);
     await saveCombinedSites(previous, matcher.setSiteDetectForUrl(previous, tab.url, nextDetect));
     // Give the tab a moment to re-apply before reading its state
@@ -507,12 +518,14 @@
 
   for (const [level, btn] of Object.entries(contrastBtns)) {
     btn.addEventListener("click", async () => {
+      beginLocalChange();
       setContrastVisual(level, activeSiteMatched, selectedMode);
       await saveContrastChoice(level);
     });
   }
 
   contrastSlider.addEventListener("input", () => {
+    beginLocalChange();
     const val = Number(contrastSlider.value);
     const norm = matcher.normalizeSiteContrast(val);
     setContrastVisual(norm, activeSiteMatched, selectedMode);
@@ -528,6 +541,7 @@
       clearTimeout(sliderSaveTimer);
       sliderSaveTimer = null;
     }
+    beginLocalChange();
     const val = Number(contrastSlider.value);
     const norm = matcher.normalizeSiteContrast(val);
     setContrastVisual(norm, activeSiteMatched, selectedMode);
@@ -535,6 +549,7 @@
   });
 
   contrastResetBtn.addEventListener("click", async () => {
+    beginLocalChange();
     await saveContrastChoice(null);
     await refreshState();
   });
@@ -942,6 +957,7 @@
   });
 
   diagBtn.addEventListener("click", async () => {
+    if (diagBtn.disabled) return;
     const tab = await getActiveTab();
     if (!tab?.id || !tab?.url || !matcher.isHttpUrl(tab.url)) return;
     try {

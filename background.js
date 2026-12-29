@@ -229,20 +229,22 @@ async function checkForUpdates(force) {
     try {
       const controller = typeof AbortController === "function" ? new AbortController() : null;
       const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
-      let res;
+      let data;
       try {
-        res = await fetch(UPDATE_API_URL, {
+        const res = await fetch(UPDATE_API_URL, {
           headers: { Accept: "application/vnd.github+json" },
           cache: "no-store",
           credentials: "omit",
+          signal: controller ? controller.signal : undefined,
         });
+        if (!res.ok) {
+          cancelResponseBody(res);
+          throw new Error(res.status === 403 || res.status === 429 ? "GitHub rate limit reached" : `GitHub returned ${res.status}`);
+        }
+        data = await res.json();
       } finally {
         if (timer) clearTimeout(timer);
       }
-      if (!res.ok) {
-        throw new Error(res.status === 403 || res.status === 429 ? "GitHub rate limit reached" : `GitHub returned ${res.status}`);
-      }
-      const data = await res.json();
       const tag = typeof data.tag_name === "string" ? data.tag_name.trim() : "";
       const version = tag.replace(/^v/i, "");
       if (!version) throw new Error("The release had no version tag.");
@@ -260,7 +262,7 @@ async function checkForUpdates(force) {
         ? `Checked — ${release.tag} found, newer than v${current}`
         : `Checked — already on the newest version (v${current})`;
     } catch (err) {
-      const detail = (err && err.message) || "could not reach GitHub";
+      const detail = err && err.name === "AbortError" ? "Request timed out" : (err && err.message) || "could not reach GitHub";
       const latest = cached && cached.latest ? cached.latest : null;
       result = {
         checkedAt: now,
@@ -296,10 +298,11 @@ async function getUpdateBadgeVersion() {
   try {
     const stored = await chrome.storage.local.get("updateAvailableVersion");
     updateBadgeVersionCache = typeof stored.updateAvailableVersion === "string" ? stored.updateAvailableVersion : "";
+    return updateBadgeVersionCache;
   } catch {
-    updateBadgeVersionCache = "";
+    // Do not cache a transient storage failure as "no update".
+    return "";
   }
-  return updateBadgeVersionCache;
 }
 
 async function refreshAllBadges() {

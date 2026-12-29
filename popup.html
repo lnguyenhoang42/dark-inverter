@@ -21,6 +21,7 @@
     --on-accent: #fff;
     --hover: rgba(0, 0, 0, 0.06);
     /* Roles popup status lines need (shared with options.html). */
+    --accent-fill-hover: #275d93;
     --accent-soft: rgba(47, 111, 171, 0.14);
     --warn: #7a4f00;
     --warn-soft: rgba(122, 79, 0, 0.12);
@@ -83,6 +84,8 @@
     flex-shrink: 0;
   }
   .toggle.on { background: var(--track-on); }
+  .toggle:hover:not(:disabled) { box-shadow: 0 0 0 2px var(--accent-soft); }
+  .toggle:active:not(:disabled) { box-shadow: 0 0 0 3px var(--accent-soft); }
   .toggle:disabled { opacity: 0.45; cursor: not-allowed; }
   .toggle::after {
     content: "";
@@ -121,9 +124,22 @@
     background: var(--hover);
     color: var(--fg);
   }
+  .mode-btn:active:not(:disabled) {
+    background: var(--hover);
+    color: var(--fg);
+  }
   .mode-btn[aria-pressed="true"] {
     background: var(--accent-fill);
     color: var(--on-accent);
+  }
+  .mode-btn[aria-pressed="true"]:active:not(:disabled) {
+    background: var(--accent-fill-hover);
+    color: var(--on-accent);
+  }
+  /* Lift the focused segment so sibling buttons cannot paint over its focus ring. */
+  .mode-btn:focus-visible {
+    position: relative;
+    z-index: 1;
   }
   .mode-btn:disabled { opacity: 0.45; cursor: not-allowed; }
   .contrast-group, .theme-group { grid-template-columns: 1fr 1fr 1fr; }
@@ -148,6 +164,8 @@
     border-radius: 3px;
   }
   .link-btn:hover { text-decoration: underline; background: var(--hover); }
+  .link-btn:active { color: var(--fg); background: var(--accent-soft); }
+  .link-btn:disabled { opacity: 0.45; cursor: not-allowed; }
   .slider-row {
     display: flex;
     align-items: flex-start;
@@ -236,7 +254,7 @@
     position: absolute;
     top: 16px;
     transform: translateX(-50%);
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 600;
     line-height: 10px;
     letter-spacing: 0.02em;
@@ -367,6 +385,7 @@
     color: var(--fg);
   }
   #pick:hover:not(:disabled) { background: var(--hover); }
+  #pick:active:not(:disabled) { background: var(--accent-soft); color: var(--fg); }
   #pick:disabled { opacity: 0.45; cursor: not-allowed; }
   #diag {
     width: 100%;
@@ -379,7 +398,9 @@
     background: var(--surface);
     color: var(--muted);
   }
-  #diag:hover { color: var(--fg); background: var(--hover); }
+  #diag:hover:not(:disabled) { color: var(--fg); background: var(--hover); }
+  #diag:active:not(:disabled) { color: var(--fg); background: var(--accent-soft); }
+  #diag:disabled { opacity: 0.45; cursor: not-allowed; }
   #manage {
     align-self: center;
     background: none;
@@ -391,6 +412,7 @@
     border-radius: 4px;
   }
   #manage:hover { color: var(--fg); background: var(--hover); }
+  #manage:active { color: var(--fg); background: var(--accent-soft); }
   button:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
@@ -417,6 +439,14 @@
       background: Highlight;
       color: HighlightText;
     }
+    .toggle:active:not(:disabled),
+    .mode-btn:active:not(:disabled),
+    .link-btn:active,
+    #pick:active:not(:disabled),
+    #diag:active:not(:disabled),
+    #manage:active { outline: 2px solid Highlight; outline-offset: -2px; }
+    .toggle.on:active:not(:disabled),
+    .mode-btn[aria-pressed="true"]:active:not(:disabled) { outline-color: HighlightText; }
     .clarity-preview-body { forced-color-adjust: none; }
     .slider-wrap input[type="range"] {
       forced-color-adjust: none;
@@ -486,6 +516,7 @@
         step="0.5"
         value="7"
         aria-label="Target contrast ratio"
+        aria-valuetext="7.0:1 · AAA"
       >
       <div class="slider-marks" aria-hidden="true">
         <span class="slider-mark-label slider-mark-label-aa">AA</span>
@@ -512,13 +543,13 @@
     </div>
   </div>
 
-  <div id="ruleInfo" class="rule-info" hidden></div>
+  <div id="ruleInfo" class="rule-info" role="status" hidden></div>
   <div id="statusLines" class="status-lines" hidden>
     <button id="problemsLine" class="status-line status-warn" type="button" hidden></button>
     <button id="updateLine" class="status-line status-update" type="button" hidden></button>
   </div>
   <button id="pick" type="button">Pick element</button>
-  <button id="diag" type="button" title="Copy a report of this page's settings, engine state and picked/overridden elements, for an issue or an AI chat">Copy diagnostic log</button>
+  <button id="diag" type="button" disabled title="Copy a report of this page's settings, engine state and picked/overridden elements, for an issue or an AI chat">Copy diagnostic log</button>
   <button id="manage" type="button">Manage sites</button>
   <script src="site-matcher.js"></script>
   <script src="color-engine.js"></script>

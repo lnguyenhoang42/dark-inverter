@@ -289,8 +289,29 @@
     return parsed;
   }
 
-  function normalizePatternString(raw) {
+  const PATTERN_CACHE_LIMIT = 512;
+  const patternCache = new Map();
+
+  /**
+   * Internal cached parser for matching/normalizing hot paths. Cached objects are read-only here;
+   * public parseSitePattern() still returns a fresh object.
+   */
+  function parseSitePatternCached(raw) {
+    if (typeof raw !== "string") return parseSitePattern(raw);
+    const cached = patternCache.get(raw);
+    if (cached !== undefined) return cached;
     const parsed = parseSitePattern(raw);
+    if (raw.length <= MAX_PATTERN_LENGTH) {
+      if (patternCache.size >= PATTERN_CACHE_LIMIT) {
+        patternCache.delete(patternCache.keys().next().value);
+      }
+      patternCache.set(raw, parsed);
+    }
+    return parsed;
+  }
+
+  function normalizePatternString(raw) {
+    const parsed = parseSitePatternCached(raw);
     return parsed.ok ? parsed.normalized : null;
   }
 
@@ -411,7 +432,7 @@
     const out = [];
     for (const item of items) {
       if (typeof item !== "string") continue;
-      const parsed = parseSitePattern(item);
+      const parsed = parseSitePatternCached(item);
       if (!parsed.ok) continue;
       const key = parsed.normalized;
       if (seen.has(key)) continue;
@@ -634,24 +655,35 @@
     return false;
   }
 
-  function matchesSitePattern(patternInput, targetUrlStr, excludes) {
-    if (typeof targetUrlStr !== "string") return false;
-    let url;
-    try {
-      url = new URL(targetUrlStr);
-    } catch {
-      return false;
+  const URL_CACHE_LIMIT = 64;
+  const httpUrlCache = new Map();
+
+  /** Parses an http(s) URL once and reuses it across pattern checks (bounded to avoid growth). */
+  function parseHttpUrl(targetUrlStr) {
+    if (typeof targetUrlStr !== "string") return null;
+    const cacheable = targetUrlStr.length <= 2048;
+    if (cacheable) {
+      const cached = httpUrlCache.get(targetUrlStr);
+      if (cached !== undefined) return cached;
     }
-    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    let url = null;
+    try {
+      const parsed = new URL(targetUrlStr);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") url = parsed;
+    } catch {
+      url = null;
+    }
+    if (cacheable) {
+      if (httpUrlCache.size >= URL_CACHE_LIMIT) {
+        httpUrlCache.delete(httpUrlCache.keys().next().value);
+      }
+      httpUrlCache.set(targetUrlStr, url);
+    }
+    return url;
+  }
 
-    const parsed =
-      typeof patternInput === "string"
-        ? parseSitePattern(patternInput)
-        : patternInput && patternInput.ok
-          ? patternInput
-          : null;
+  function matchesParsedSitePattern(parsed, url, excludes) {
     if (!parsed || !parsed.ok) return false;
-
     if (parsed.scheme !== "*:" && parsed.scheme !== url.protocol) return false;
     if (!matchHost(parsed.host, url.hostname.toLowerCase())) return false;
     if (parsed.port) {
@@ -667,6 +699,18 @@
     return true;
   }
 
+  function matchesSitePattern(patternInput, targetUrlStr, excludes) {
+    const url = parseHttpUrl(targetUrlStr);
+    if (!url) return false;
+    const parsed =
+      typeof patternInput === "string"
+        ? parseSitePatternCached(patternInput)
+        : patternInput && patternInput.ok
+          ? patternInput
+          : null;
+    return matchesParsedSitePattern(parsed, url, excludes);
+  }
+
   function sitePatternList(site) {
     const out = [];
     if (!site || typeof site.pattern !== "string") return out;
@@ -679,12 +723,43 @@
     return out;
   }
 
-  function matchesSiteEntry(site, targetUrlStr) {
+  function matchesSiteEntryWithUrl(site, url) {
     if (!site || typeof site.pattern !== "string") return false;
-    for (const pattern of sitePatternList(site)) {
-      if (matchesSitePattern(pattern, targetUrlStr, site.excludes)) return true;
+    if (matchesParsedSitePattern(parseSitePatternCached(site.pattern), url, site.excludes)) return true;
+    if (Array.isArray(site.includes)) {
+      for (const inc of site.includes) {
+        if (typeof inc === "string" && inc && inc !== site.pattern) {
+          if (matchesParsedSitePattern(parseSitePatternCached(inc), url, site.excludes)) return true;
+        }
+      }
     }
     return false;
+  }
+
+  function matchesSiteEntry(site, targetUrlStr) {
+    if (!site || typeof site.pattern !== "string") return false;
+    const url = parseHttpUrl(targetUrlStr);
+    if (!url) return false;
+    return matchesSiteEntryWithUrl(site, url);
+  }
+
+  function siteMatchScoreWithUrl(site, url) {
+    if (!site || typeof site.pattern !== "string") return -1;
+    let bestScore = -1;
+    const checkPattern = (pattern) => {
+      if (typeof pattern !== "string" || !pattern) return;
+      const parsed = parseSitePatternCached(pattern);
+      if (!matchesParsedSitePattern(parsed, url, site.excludes)) return;
+      const score = pattern.replace(/\*/g, "").length;
+      if (score > bestScore) bestScore = score;
+    };
+    checkPattern(site.pattern);
+    if (Array.isArray(site.includes)) {
+      for (const inc of site.includes) {
+        if (typeof inc === "string" && inc && inc !== site.pattern) checkPattern(inc);
+      }
+    }
+    return bestScore;
   }
 
   // Normalizing the stored site list allocates a Map plus one entry per site, and every matcher call
@@ -706,25 +781,29 @@
 
   /** Matching entries for a URL. The returned entries are shared: treat them as read-only. */
   function findMatchingSites(rawSites, targetUrlStr) {
-    return normalizeSitesCached(rawSites).filter((site) => matchesSiteEntry(site, targetUrlStr));
+    const normalized = normalizeSitesCached(rawSites);
+    const url = parseHttpUrl(targetUrlStr);
+    if (!url) return [];
+    return normalized.filter((site) => matchesSiteEntryWithUrl(site, url));
   }
 
   function isUrlMatched(rawSites, targetUrlStr) {
-    return findMatchingSites(rawSites, targetUrlStr).length > 0;
+    const normalized = normalizeSitesCached(rawSites);
+    const url = parseHttpUrl(targetUrlStr);
+    if (!url) return false;
+    return normalized.some((site) => matchesSiteEntryWithUrl(site, url));
   }
 
   /** Most specific matching site entry (longest matching pattern without wildcards), or null. */
   function resolveSiteEntry(rawSites, targetUrlStr) {
-    const matched = findMatchingSites(rawSites, targetUrlStr);
-    if (!matched.length) return null;
-    let best = matched[0];
+    const normalized = normalizeSitesCached(rawSites);
+    const url = parseHttpUrl(targetUrlStr);
+    if (!url) return null;
+    let best = null;
     let bestScore = -1;
-    for (const site of matched) {
-      let score = -1;
-      for (const pattern of sitePatternList(site)) {
-        if (!matchesSitePattern(pattern, targetUrlStr, site.excludes)) continue;
-        score = Math.max(score, pattern.replace(/\*/g, "").length);
-      }
+    for (const site of normalized) {
+      const score = siteMatchScoreWithUrl(site, url);
+      if (score < 0) continue;
       if (score > bestScore) {
         best = site;
         bestScore = score;
@@ -777,7 +856,7 @@
           continue;
         }
         const patterns = sitePatternList(s);
-        const parsedPatterns = patterns.map((pattern) => parseSitePattern(pattern)).filter((parsed) => parsed.ok);
+        const parsedPatterns = patterns.map((pattern) => parseSitePatternCached(pattern)).filter((parsed) => parsed.ok);
         const onlyThisExactHost =
           parsedPatterns.length === 1 && !parsedPatterns[0].host.includes("*");
         if (onlyThisExactHost) continue; // rule only covers this host: remove it
@@ -842,7 +921,7 @@
     for (const site of sites) {
       const hasExcludes = Array.isArray(site.excludes) && site.excludes.length > 0;
       for (const patternStr of sitePatternList(site)) {
-        const parsed = parseSitePattern(patternStr);
+        const parsed = parseSitePatternCached(patternStr);
         if (!parsed.ok) continue;
 
         const chromeScheme = parsed.scheme === "*:" ? "*" : parsed.scheme.slice(0, -1);
@@ -879,7 +958,7 @@
   }
 
   function toggleSubdomainWildcard(patternStr) {
-    const parsed = parseSitePattern(patternStr);
+    const parsed = parseSitePatternCached(patternStr);
     if (!parsed.ok) return patternStr;
     if (parsed.host === "localhost" || parsed.host.startsWith("[") || isValidIpv4(parsed.host)) {
       return parsed.normalized;
@@ -1177,7 +1256,7 @@
 
   /** Override keys are the picker's page origin or any valid site pattern; kept as written so they merge. */
   function isValidOverrideKey(key) {
-    return typeof key === "string" && key.length > 0 && key.length <= MAX_PATTERN_LENGTH && parseSitePattern(key).ok;
+    return typeof key === "string" && key.length > 0 && key.length <= MAX_PATTERN_LENGTH && parseSitePatternCached(key).ok;
   }
 
   /** True when an override under `key` applies to targetUrlStr, honoring its own exceptions. */
@@ -1312,7 +1391,7 @@
     if (!isValidOverrideKey(key)) return { ok: false, error: "Invalid override scope." };
     if (!isValidOverrideSelector(selector)) return { ok: false, error: "Invalid selector." };
     const target = selector.trim();
-    const parsed = parseSitePattern(rawNewKey);
+    const parsed = parseSitePatternCached(rawNewKey);
     if (!parsed.ok) return { ok: false, error: parsed.error || "Invalid override scope." };
     const nextKey = parsed.normalized;
     const overrides = readOverridesMap(rawOverrides);
