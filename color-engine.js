@@ -980,8 +980,10 @@
   // Role implied by a custom property's name alone: a role, null (never transform), or undefined (the name
   // gives no hint, so the role is guessed from the color's lightness).
   const NAME_ROLE_PATTERNS = [
-    // daisyUI: "--color-base-100" is its surface scale and "--color-*-content" the text drawn on a color
-    ["bg", /bg|background|surface|canvas|panel|card|sheet|overlay|backdrop|scrim|header|footer|sidebar|menu|modal|dialog|popover|chip|pill|raised|layer|(?<=colou?r[-_])base[-_]?\d+/g],
+    // daisyUI: "--color-base-100" is its surface scale and "--color-*-content" the text drawn on a color.
+    // Material 3 "*-container" tokens are surfaces (their "on-*-container" partners stay text via ON_SURFACE_RE).
+    // Gradient custom properties paint backgrounds (Drive's --ws-sys-color-genai-muted-gradient01).
+    ["bg", /bg|background|surface|canvas|panel|card|sheet|overlay|backdrop|scrim|header|footer|sidebar|menu|modal|dialog|popover|chip|pill|raised|layer|container|gradient|(?<=colou?r[-_])base[-_]?\d+/g],
     ["border", /border|divider|outline|stroke|ring|separator|shadow|hairline|line/g],
     ["text", /text|fg|foreground|ink|link|heading|title|label|icon|placeholder|(?<=colou?r[-_][\w-]*)content/g],
   ];

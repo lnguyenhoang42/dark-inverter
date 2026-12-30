@@ -682,6 +682,31 @@
             }
           }
 
+          function copyLogOnly() {
+            cleanup();
+            const copy = window.__darkInverterCopyDiagnosticLog;
+            if (typeof copy !== "function") {
+              showPickerNotice("Could not copy diagnostic log. Reload the tab and try again.", true);
+              return;
+            }
+            Promise.resolve()
+              .then(() => copy())
+              .then(
+                (res) => {
+                  if (res && res.ok) {
+                    showPickerNotice("Diagnostic log copied.");
+                  } else {
+                    const detail = res && res.error ? `: ${res.error}` : ".";
+                    showPickerNotice(`Could not copy diagnostic log${detail}`, true);
+                  }
+                },
+                (err) => {
+                  const detail = err && err.message ? err.message : String(err);
+                  showPickerNotice(`Could not copy diagnostic log: ${detail}`, true);
+                }
+              );
+          }
+
           function showActionChooser(target, selector) {
             lockedTarget = target;
             lockedSelector = selector;
@@ -769,9 +794,9 @@
             bar.appendChild(
               makeActionBtn(
                 "4 · Log only",
-                "Save nothing; include this element in the diagnostic log (popup → Copy diagnostic log)",
+                "Save nothing; copy this element's diagnostic log to the clipboard",
                 "#5a4a8a",
-                () => cleanup()
+                copyLogOnly
               )
             );
             bar.appendChild(
@@ -939,7 +964,7 @@
             if (e.key === "1") { e.preventDefault(); e.stopPropagation(); commitPick("invert"); }
             else if (e.key === "2") { e.preventDefault(); e.stopPropagation(); commitPick("keep"); }
             else if (e.key === "3") { e.preventDefault(); e.stopPropagation(); commitPick("contrast"); }
-            else if (e.key === "4") { e.preventDefault(); e.stopPropagation(); cleanup(); }
+            else if (e.key === "4") { e.preventDefault(); e.stopPropagation(); copyLogOnly(); }
           };
 
           document.addEventListener("pointerdown", blockPointer, true);

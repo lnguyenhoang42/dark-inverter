@@ -321,6 +321,44 @@
       return detectNative && pageIsDark ? "skip" : "dark";
     }
 
+    /**
+     * Cross-origin stylesheets are rewritten into USER-origin CSS injected by background.js, so they
+     * cannot be disabled like CSSOM sheets while sampling the original page. Remove them before
+     * detection (and mark them for re-injection) or detection sees our own dark rewrite and flips a
+     * light page to "skip" once the site mutates a theme attribute. Verified on itch.io 2026-12.
+     */
+    async function suspendInjectedCssForDetection() {
+      if (!detectNative) return false;
+      let removed = false;
+      for (const entry of processedSources.values()) {
+        if (!entry || !entry.injectedHandle) continue;
+        const handle = entry.injectedHandle;
+        delete entry.injectedHandle;
+        entry.loaded = false;
+        entry.inFlightHref = null;
+        entry.failed = null;
+        queueRemoveExternalCss(handle);
+        removed = true;
+      }
+      if (!removed) return false;
+      await injectedCssChain;
+      return true;
+    }
+
+    async function detectTargetThemeClean() {
+      if (!detectNative) return { theme: detectTargetTheme(), suspended: false };
+      // Declarative signals (hints, html/body theme attrs, meta color-scheme, computed color-scheme)
+      // do not depend on page paint, so try them before touching injected cross-origin CSS.
+      let theme = detectTargetTheme();
+      const reason = lastDetection && lastDetection.reason ? lastDetection.reason : "";
+      if (!reason.startsWith("sampled:")) return { theme, suspended: false };
+      const suspended = await suspendInjectedCssForDetection();
+      if (!suspended) return { theme, suspended: false };
+      if (!active) return { theme: targetTheme, suspended: true };
+      theme = detectTargetTheme();
+      return { theme, suspended: true };
+    }
+
     function detectTargetTheme() {
       if (!detectNative) return preferTheme;
       // Until <body> exists only declarative signals are available; stay provisional (themeDetectedWithBody=false)
@@ -2330,11 +2368,16 @@
       }
 
       if (redetectTheme || (d.body && !themeDetectedWithBody)) {
-        const nextTheme = detectTargetTheme();
+        const detection = await detectTargetThemeClean();
+        if (!active) return;
+        const nextTheme = detection.theme;
         if (nextTheme !== targetTheme) {
           applyTargetTheme(nextTheme);
           rescanStylesheets = true;
           roots = null;
+        } else if (detection.suspended && targetTheme !== "skip") {
+          // Verdict unchanged: put back the rewritten external sheets removed for detection.
+          rescanStylesheets = true;
         }
       }
       if (targetTheme === "skip") return;
@@ -2369,8 +2412,15 @@
      */
     async function redetect() {
       if (!active) return false;
-      const nextTheme = detectTargetTheme();
-      if (nextTheme === targetTheme) return false;
+      const detection = await detectTargetThemeClean();
+      if (!active) return false;
+      const nextTheme = detection.theme;
+      if (nextTheme === targetTheme) {
+        if (detection.suspended && targetTheme !== "skip") {
+          await refresh({ rescanStylesheets: true });
+        }
+        return false;
+      }
       applyTargetTheme(nextTheme);
       await refresh({ rescanStylesheets: true });
       return true;

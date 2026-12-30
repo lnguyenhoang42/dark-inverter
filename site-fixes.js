@@ -42,12 +42,14 @@
       darkHint: "html.theme-dark",
     },
     {
-      // Google Docs / Sheets / Slides / Forms: the document body is painted on a <canvas> and toolbar
-      // icons are dark sprite sheets, neither of which CSS color rewriting can reach. Verified 2026-12.
+      // Google Docs / Sheets / Slides / Forms: the document body is painted on a <canvas> and
+      // toolbar icons are dark sprite sheets, neither of which CSS color rewriting can reach. Masked
+      // icons (.docs-icon-masked-image) paint via mask-image + background-color, which Dynamic rewrites
+      // itself; filter-inverting them too would flip the rewritten light glyph back to dark. Verified 2026-12.
       patterns: ["docs.google.com"],
       invert: [
         "#docs-editor canvas",
-        ".docs-icon",
+        ".docs-icon-img:not(.docs-icon-masked-image)",
         ".docs-homescreen-icon",
         ".kix-equation-toolbar-icon",
         ".kix-equation-toolbar-palette-icon",

@@ -917,13 +917,71 @@
     pendingRoots.clear();
   }
 
+  // Theme switches change a theme token or a color custom property. Ignore unrelated class/style
+  // churn such as itch.io's per-scroll `disable_hover` body class and `scroll-padding-top` inline style
+  // (which used to trigger a needless redetect on every scroll). Verified 2026-12.
+  const THEME_CLASS_TOKEN_RE =
+    /^(?:dark|light|night)(?:$|-?(?:mode|theme))$|^(?:theme|mode|is)-(?:dark|light|night|day)$/i;
+  const THEME_STYLE_PROP_RE =
+    /^(?:color-scheme|background(?:-.*)?|color|--.*(?:colou?r|bg|background|fg|foreground|text|surface|theme|dark|light|night|day|accent|primary).*)$/i;
+
+  function styleDeclarations(styleText) {
+    const map = new Map();
+    for (const part of String(styleText || "").split(";")) {
+      const colon = part.indexOf(":");
+      if (colon <= 0) continue;
+      const prop = part.slice(0, colon).trim().toLowerCase();
+      const value = part.slice(colon + 1).trim();
+      if (prop) map.set(prop, value);
+    }
+    return map;
+  }
+
+  function classChangeLooksThematic(oldValue, newValue) {
+    const before = new Set(String(oldValue || "").split(/\s+/).filter(Boolean));
+    const after = new Set(String(newValue || "").split(/\s+/).filter(Boolean));
+    for (const token of before) {
+      if (!after.has(token) && THEME_CLASS_TOKEN_RE.test(token)) return true;
+    }
+    for (const token of after) {
+      if (!before.has(token) && THEME_CLASS_TOKEN_RE.test(token)) return true;
+    }
+    return false;
+  }
+
+  function styleChangeLooksThematic(oldValue, newValue) {
+    const before = styleDeclarations(oldValue);
+    const after = styleDeclarations(newValue);
+    for (const prop of new Set([...before.keys(), ...after.keys()])) {
+      if (before.get(prop) !== after.get(prop) && THEME_STYLE_PROP_RE.test(prop)) return true;
+    }
+    return false;
+  }
+
+  function themeMutationLooksRelevant(m) {
+    if (m.type !== "attributes") return false;
+    const el = m.target;
+    const now = el && typeof el.getAttribute === "function" ? el.getAttribute(m.attributeName) || "" : "";
+    if (m.attributeName === "class") return classChangeLooksThematic(m.oldValue || "", now);
+    if (m.attributeName === "style") return styleChangeLooksThematic(m.oldValue || "", now);
+    return true;
+  }
+
+  function onThemeMutations(mutations) {
+    for (const m of mutations) {
+      if (themeMutationLooksRelevant(m)) {
+        scheduleThemeRecheck();
+        return;
+      }
+    }
+  }
+
   /**
    * Sites often switch their own theme after load (YouTube toggles html[dark], Reddit html.theme-dark,
    * apps add class="dark" from localStorage). Re-run "already dark?" detection when those change.
    */
   function scheduleThemeRecheck() {
     if (!siteDetect) return;
-    // Debounced: class churn (scroll/hover state classes on <body>) re-checks once things settle
     if (themeRecheckTimer) clearTimeout(themeRecheckTimer);
     themeRecheckTimer = setTimeout(() => {
       themeRecheckTimer = null;
@@ -945,12 +1003,20 @@
 
   function startThemeObserver() {
     if (!themeObserver) {
-      themeObserver = new MutationObserver(scheduleThemeRecheck);
-      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: [...THEME_ATTR_FILTER, "style"] });
+      themeObserver = new MutationObserver(onThemeMutations);
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeOldValue: true,
+        attributeFilter: [...THEME_ATTR_FILTER, "style"],
+      });
       themeObserver.bodyObserved = false;
     }
     if (document.body && !themeObserver.bodyObserved) {
-      themeObserver.observe(document.body, { attributes: true, attributeFilter: THEME_ATTR_FILTER });
+      themeObserver.observe(document.body, {
+        attributes: true,
+        attributeOldValue: true,
+        attributeFilter: THEME_ATTR_FILTER,
+      });
       themeObserver.bodyObserved = true;
     }
   }
@@ -1825,6 +1891,55 @@
     out.push("- Tried in DevTools (and whether it worked): ");
     return out.join("\n");
   }
+
+  function legacyCopyText(text) {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    Object.assign(area.style, {
+      position: "fixed",
+      left: "-9999px",
+      top: "0",
+      width: "1px",
+      height: "1px",
+      opacity: "0",
+    });
+    const active = document.activeElement;
+    (document.body || document.documentElement).appendChild(area);
+    area.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
+    area.remove();
+    if (active && typeof active.focus === "function") {
+      try {
+        active.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus restore failures
+      }
+    }
+    return ok;
+  }
+
+  async function copyDiagnosticReport() {
+    const text = await buildDiagnosticReport();
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        return { ok: true, text };
+      }
+    } catch {
+      // Fall through to the DOM copy path (page may not grant clipboard permission)
+    }
+    if (legacyCopyText(text)) return { ok: true, text };
+    return { ok: false, error: "Clipboard unavailable." };
+  }
+
+  // Read by the picker's "Log only" action, which runs in the same isolated world.
+  window.__darkInverterCopyDiagnosticLog = copyDiagnosticReport;
 
   function getPageState() {
     let theme = "off";
