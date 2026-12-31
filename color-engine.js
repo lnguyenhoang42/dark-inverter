@@ -274,10 +274,21 @@
     return { r: enc(lin[0]), g: enc(lin[1]), b: enc(lin[2]) };
   }
 
+  const parseColorCache = new Map();
+  const PARSE_COLOR_CACHE_MAX = 4096;
+
   function parseColor(raw) {
     if (typeof raw !== "string") return null;
     const s = raw.trim().toLowerCase();
     if (!s) return null;
+    if (parseColorCache.has(s)) return parseColorCache.get(s);
+    const parsed = parseColorUncached(s);
+    if (parseColorCache.size >= PARSE_COLOR_CACHE_MAX) parseColorCache.clear();
+    parseColorCache.set(s, parsed);
+    return parsed;
+  }
+
+  function parseColorUncached(s) {
 
     if (Object.prototype.hasOwnProperty.call(NAMED_COLORS, s)) {
       const [r, g, b] = NAMED_COLORS[s];
@@ -1107,13 +1118,32 @@
     return nextVal !== val || pairs.length > 1 ? pairs : null;
   }
 
+  // Cascade resets that must survive forceImportant emission so a more specific/later rule in the
+  // same injected sheet (`.button.outline { background: transparent }`) still cancels a transformed
+  // rule (`.button { background: <dark fill> !important }`). Deliberately narrow: preserving every
+  // unchanged color declaration would make ordinary external transparent/already-dark rules override
+  // inline styles and other stylesheets across the whole page.
+  function isCascadeResetColorValue(value) {
+    const trimmed = String(value || "").trim();
+    if (!trimmed) return false;
+    if (/^(?:transparent|none|inherit|initial|unset|revert|revert-layer|currentcolor)$/i.test(trimmed)) return true;
+    const color = parseColor(trimmed);
+    return Boolean(color && color.a === 0);
+  }
+
   function transformSingleDeclaration(rawDecl, targetTheme, opts) {
     const colonIdx = rawDecl.indexOf(":");
     if (colonIdx === -1) return null;
     const prop = rawDecl.slice(0, colonIdx).trim();
+    if (!prop) return null;
     const propLower = prop.toLowerCase();
+    const isCustom = propLower.startsWith("--");
+    const role = isCustom ? null : COLOR_PROP_ROLES.get(propLower);
+    // Layout/typography declarations dominate real stylesheets; bail out before touching the value.
+    if (!isCustom && !role) return null;
+
     let val = rawDecl.slice(colonIdx + 1).trim();
-    if (!prop || !val) return null;
+    if (!val) return null;
 
     let important = "";
     const impMatch = val.match(/\s*!important\s*$/i);
@@ -1123,33 +1153,40 @@
     }
     if (opts && opts.forceImportant) important = " !important";
 
-    if (propLower.startsWith("--")) {
+    const preserveUnchanged = Boolean(opts && opts.forceImportant) && isCascadeResetColorValue(val);
+    let unchangedDecl = "";
+    const unchanged = () => unchangedDecl || (unchangedDecl = `${propLower}: ${val}${important};`);
+
+    if (isCustom) {
       const pairs = transformCustomProperty(prop, val, targetTheme, opts);
-      if (!pairs) return null;
+      if (!pairs) return preserveUnchanged ? unchanged() : null;
       const decls = pairs
         .filter(([name, v]) => name !== prop || v !== val)
         .map(([name, v]) => `${name}: ${v}${important};`);
-      return decls.length ? decls.join(" ") : null;
+      if (decls.length) return decls.join(" ");
+      return preserveUnchanged ? unchanged() : null;
     }
 
-    const role = COLOR_PROP_ROLES.get(propLower);
-    if (!role) return null;
-
     if (propLower === "background-image") {
-      if (/url\(/i.test(val) || !/gradient\(/i.test(val)) return null;
+      if (/url\(/i.test(val) || !/gradient\(/i.test(val)) {
+        return preserveUnchanged ? unchanged() : null;
+      }
       const nextVal = transformValueColors(val, "bg", targetTheme, opts);
-      return nextVal !== val ? `background-image: ${nextVal}${important};` : null;
+      if (nextVal !== val) return `background-image: ${nextVal}${important};`;
+      return preserveUnchanged ? unchanged() : null;
     }
 
     if (propLower === "background" && /url\(/i.test(val)) {
       const color = extractFirstColorFromValue(val);
-      if (!color) return null;
+      if (!color) return preserveUnchanged ? unchanged() : null;
       const transformed = transformColor(color, "bg", targetTheme, opts);
-      return transformed ? `background-color: ${formatColor(transformed)}${important};` : null;
+      if (transformed) return `background-color: ${formatColor(transformed)}${important};`;
+      return preserveUnchanged ? unchanged() : null;
     }
 
     const nextVal = transformValueColors(val, role, targetTheme, SVG_PAINT_PROPS.has(propLower) ? paintOpts(opts) : opts);
-    return nextVal !== val ? `${propLower}: ${nextVal}${important};` : null;
+    if (nextVal !== val) return `${propLower}: ${nextVal}${important};`;
+    return preserveUnchanged ? unchanged() : null;
   }
 
   function stripCssComments(css) {

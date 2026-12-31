@@ -39,9 +39,13 @@
   const SVG_ICON_MAX_PX = 40; // smaller side at or below this: glyph/icon (text role); above: artwork (bg role)
   const MAX_SVG_SCAN = 3000;
   // Floating surfaces lifted off the canvas in a dark target (see elevateFloatingSurfaces)
+  // Class-substring selectors without the `i` flag: case-insensitive attribute matching is several
+  // times slower to evaluate across every element. Cover the common lowercase and PascalCase forms.
   const FLOATING_SELECTOR =
     'dialog, [role="dialog"], [role="alertdialog"], [role="tooltip"], [role="menu"], [role="listbox"], ' +
-    '[class*="tooltip" i], [class*="popover" i], [class*="popup" i], [class*="dropdown-menu" i], [class*="flyout" i]';
+    '[class*="tooltip"], [class*="Tooltip"], [class*="popover"], [class*="Popover"], ' +
+    '[class*="popup"], [class*="Popup"], [class*="dropdown-menu"], [class*="DropdownMenu"], ' +
+    '[class*="flyout"], [class*="Flyout"]';
   const MAX_FLOATING_SCAN = 200;
   const ELEVATED_SURFACE = "rgb(40, 40, 40)"; // #282828, the menu/tooltip surface of YouTube's and Google's dark themes
   const CANVAS_LEVEL_LUMINANCE = 0.0125; // about #1c1c1c: darker surfaces are indistinguishable from the canvas
@@ -134,17 +138,17 @@
   }
 
   function isSmallInteractiveMaskIcon(el, getCSFn) {
-    if (!el || typeof el.closest !== "function" || !el.closest('a, button, [role="button"], [role="link"]')) {
-      return false;
-    }
+    if (!el || typeof el.closest !== "function") return false;
     try {
-      const rect = el.getBoundingClientRect();
-      if (!rect || rect.width <= 0 || rect.height <= 0 || Math.max(rect.width, rect.height) > 64) return false;
+      // Check the (cached) computed mask first: most leaf elements carry no mask, so skipping the
+      // ancestor walk and geometry read here avoids a closest() climb per element in the contrast pass.
       const cs = getCSFn(el);
-      return Boolean(
-        (cs.maskImage && cs.maskImage !== "none") ||
-        (cs.webkitMaskImage && cs.webkitMaskImage !== "none")
-      );
+      if (!cs || !((cs.maskImage && cs.maskImage !== "none") || (cs.webkitMaskImage && cs.webkitMaskImage !== "none"))) {
+        return false;
+      }
+      if (!el.closest('a, button, [role="button"], [role="link"]')) return false;
+      const rect = el.getBoundingClientRect();
+      return Boolean(rect && rect.width > 0 && rect.height > 0 && Math.max(rect.width, rect.height) <= 64);
     } catch {
       return false;
     }
@@ -165,6 +169,11 @@
     const themeCrossOriginCss = typeof themeExternalCss === "function" ? themeExternalCss : async () => ({ ok: false });
     const removeCrossOriginCss = typeof removeExternalCss === "function" ? removeExternalCss : async () => false;
     let injectedCssChain = Promise.resolve();
+    let cssSuspendedForDetection = false;
+    let cleanDetectionPromise = null;
+    const pendingExternalCssFetches = new Set();
+    let operationChain = Promise.resolve();
+    let pendingEnable = null;
 
     let active = false;
     // "dark" | "light" | "skip" (page already has the wanted theme: leave it untouched)
@@ -177,6 +186,10 @@
     let contrastLevel = "AAA"; // "off" | "AA" | "AAA"
     let sheetTextContrast = 7;
     let runId = 0;
+    // Incremented whenever page-visible rewritten CSS changes; lets startup refresh skip a full
+    // inline/SVG/contrast rescan when stylesheets did not change since the previous pass.
+    let renderedCssRevision = 0;
+    let needsBodyPass = false;
 
     let baseSheet = null;
     let baseCss = "";
@@ -264,19 +277,59 @@
       return ENGINE_MARKERS.some((attr) => el.hasAttribute(attr));
     }
 
-    function isProtectedElement(el) {
-      if (!el || el.nodeType !== 1) return true;
-      if (typeof el.closest === "function") {
+    let protectionSelectorCache = "";
+    let protectionSelectorKey = null;
+
+    function getProtectionSelector() {
+      const key = `${fixProtectSelector}\u0000${domProcessor.VIDEO_PLAYER_SELECTOR || ""}`;
+      if (key === protectionSelectorKey) return protectionSelectorCache;
+      const parts = [
         // User overrides: "invert" subtrees are filter-inverted and "none" ("Keep original") subtrees
         // stay untouched; "contrast" ("High contrast") intentionally stays eligible for Auto-Contrast.
-        if (el.closest('[data-dark-inverter-override="invert"], [data-dark-inverter-override="none"]')) return true;
-        if (domProcessor.VIDEO_PLAYER_SELECTOR && el.closest(domProcessor.VIDEO_PLAYER_SELECTOR)) {
-          return true;
-        }
-        if (safeClosest(el, PLAYER_UI_SELECTOR)) return true;
-        if (fixProtectSelector && safeClosest(el, fixProtectSelector)) return true;
+        '[data-dark-inverter-override="invert"], [data-dark-inverter-override="none"]',
+        domProcessor.VIDEO_PLAYER_SELECTOR,
+        PLAYER_UI_SELECTOR,
+        fixProtectSelector,
+      ].filter(Boolean);
+      protectionSelectorCache = parts.join(", ");
+      protectionSelectorKey = key;
+      return protectionSelectorCache;
+    }
+
+    function isProtectedElement(el) {
+      if (!el || el.nodeType !== 1) return true;
+      if (typeof el.closest !== "function") return false;
+      const selector = getProtectionSelector();
+      if (!selector) return false;
+      try {
+        return Boolean(el.closest(selector));
+      } catch {
+        return false;
       }
-      return false;
+    }
+
+    /**
+     * Classifies protection within a pass root so common pages with no protected subtree skip a
+     * closest() call per element ("none" / "all" / "some").
+     */
+    function rootProtectionMode(root) {
+      if (!root) return "none";
+      const selector = getProtectionSelector();
+      if (!selector) return "none";
+      try {
+        const rootEl = root.nodeType === 1 ? root : root.documentElement || null;
+        if (rootEl && typeof rootEl.closest === "function" && rootEl.closest(selector)) return "all";
+        if (typeof root.querySelector === "function" && root.querySelector(selector)) return "some";
+        return "none";
+      } catch {
+        return "some";
+      }
+    }
+
+    function protectedPredicateForMode(mode) {
+      if (mode === "none") return () => false;
+      if (mode === "all") return () => true;
+      return isProtectedElement;
     }
 
     function hasContrastOverrides(root) {
@@ -329,37 +382,74 @@
      */
     async function suspendInjectedCssForDetection() {
       if (!detectNative) return false;
-      let removed = false;
+      let touched = false;
       for (const entry of processedSources.values()) {
-        if (!entry || !entry.injectedHandle) continue;
-        const handle = entry.injectedHandle;
-        delete entry.injectedHandle;
-        entry.loaded = false;
-        entry.inFlightHref = null;
-        entry.failed = null;
-        queueRemoveExternalCss(handle);
-        removed = true;
+        if (entry && entry.injectedHandle) {
+          touched = true;
+          break;
+        }
       }
-      if (!removed) return false;
+      const hadPending = pendingExternalCssFetches.size > 0;
+      if (!touched && !hadPending) return false;
+      cssSuspendedForDetection = true;
+      // A fetch already sent to background.js may insert its CSS just before its response reaches us.
+      // Stop re-injection, let in-flight fetches settle (discarding/removing their handles), and only
+      // then sample the original page; otherwise our own USER CSS can still be active during sampling.
+      const detachHandles = () => {
+        for (const entry of processedSources.values()) {
+          if (!entry || !entry.injectedHandle) continue;
+          const handle = entry.injectedHandle;
+          delete entry.injectedHandle;
+          entry.loaded = false;
+          entry.inFlightHref = null;
+          entry.failed = null;
+          queueRemoveExternalCss(handle);
+          touched = true;
+        }
+      };
+      detachHandles();
+      if (pendingExternalCssFetches.size > 0) {
+        await Promise.allSettled(Array.from(pendingExternalCssFetches));
+      }
+      detachHandles();
       await injectedCssChain;
-      return true;
+      // An in-flight fetch whose handle was discarded/removed still needs re-injection after sampling.
+      return touched || hadPending;
     }
 
-    async function detectTargetThemeClean() {
+    /**
+     * Concurrency-safe detection. Two refreshes racing (DCL/load/theme recheck) must not overlap:
+     * the second would sample while the first has an injected handle detached or its CSS still
+     * queued for removal, read our own dark rewrite as the native theme, and flip the page to
+     * "skip" (itch.io light flash/failure). Also never sample while our injected USER CSS is
+     * active: check declarative signals first, then suspend injected CSS and sample once.
+     */
+    function detectTargetThemeClean() {
+      if (!cleanDetectionPromise) {
+        cleanDetectionPromise = runCleanDetection().finally(() => {
+          cleanDetectionPromise = null;
+        });
+      }
+      return cleanDetectionPromise;
+    }
+
+    async function runCleanDetection() {
       if (!detectNative) return { theme: detectTargetTheme(), suspended: false };
       // Declarative signals (hints, html/body theme attrs, meta color-scheme, computed color-scheme)
       // do not depend on page paint, so try them before touching injected cross-origin CSS.
-      let theme = detectTargetTheme();
-      const reason = lastDetection && lastDetection.reason ? lastDetection.reason : "";
-      if (!reason.startsWith("sampled:")) return { theme, suspended: false };
+      let theme = detectTargetTheme({ declarativeOnly: true });
+      if (lastDetection && lastDetection.decided) return { theme, suspended: false };
       const suspended = await suspendInjectedCssForDetection();
-      if (!suspended) return { theme, suspended: false };
-      if (!active) return { theme: targetTheme, suspended: true };
-      theme = detectTargetTheme();
-      return { theme, suspended: true };
+      try {
+        if (!active) return { theme: targetTheme, suspended };
+        theme = detectTargetTheme();
+        return { theme, suspended };
+      } finally {
+        cssSuspendedForDetection = false;
+      }
     }
 
-    function detectTargetTheme() {
+    function detectTargetTheme({ declarativeOnly = false } = {}) {
       if (!detectNative) return preferTheme;
       // Until <body> exists only declarative signals are available; stay provisional (themeDetectedWithBody=false)
       const htmlEl = d.documentElement;
@@ -381,6 +471,22 @@
       for (const root of adoptedRoots) {
         if (root !== d) collectOwnAdopted(root);
       }
+      // Full-CSS replacements disable the page's source sheet while our rewritten copy is active.
+      // Re-enable those originals alongside disabling our copies, or detection would sample an
+      // unstyled document (wrong verdict, and a forced unstyled layout records a large layout shift).
+      const reenabledSources = [];
+      for (const [src, entry] of processedSources.entries()) {
+        if (!entry || !entry.sourceSheetDisabled || entry.sourceSheetWasDisabled) continue;
+        try {
+          const sheet = src && src.sheet ? src.sheet : null;
+          if (sheet) {
+            sheet.disabled = false;
+            reenabledSources.push(sheet);
+          }
+        } catch {
+          // Ignore
+        }
+      }
       if (htmlEl) {
         if (prevPreload !== null) htmlEl.removeAttribute("data-dark-inverter-preload");
         if (prevDyn !== null) htmlEl.removeAttribute("data-dark-inverter-dynamic");
@@ -398,6 +504,7 @@
           relativeLuminance: colorEngine.relativeLuminance,
           compositeOver: colorEngine.compositeOver,
           hintSelectors,
+          skipSampling: declarativeOnly,
         });
         lastDetection = verdict;
         if (!verdict.decided) return preferTheme;
@@ -409,6 +516,9 @@
         for (const s of ownStyles) s.disabled = false;
         for (const s of ownAdopted) {
           try { s.disabled = false; } catch {}
+        }
+        for (const sheet of reenabledSources) {
+          try { sheet.disabled = true; } catch {}
         }
         if (htmlEl) {
           if (prevPreload !== null) htmlEl.setAttribute("data-dark-inverter-preload", prevPreload);
@@ -532,8 +642,10 @@
         existing.styleEl.remove();
         injectedShadowStyles.delete(existing.styleEl);
         existing.styleEl = null;
+        renderedCssRevision++;
       }
       const prevHandle = existing.injectedHandle || "";
+      if (prevHandle !== (nextHandle || "")) renderedCssRevision++;
       if (prevHandle && prevHandle !== nextHandle) {
         queueRemoveExternalCss(prevHandle);
       }
@@ -630,12 +742,14 @@
       if (existing.injectedHandle) {
         queueRemoveExternalCss(existing.injectedHandle);
         delete existing.injectedHandle;
+        renderedCssRevision++;
       }
       if (isShadow) {
         if (!transformedCss) {
           if (existing.styleEl) {
             existing.styleEl.remove();
             injectedShadowStyles.delete(existing.styleEl);
+            renderedCssRevision++;
           }
           existing.transformedCss = "";
           existing.styleEl = null;
@@ -649,7 +763,9 @@
           styleEl.setAttribute("data-dark-inverter-dynamic", "1");
           injectedShadowStyles.add(styleEl);
         }
-        if (styleEl.textContent !== transformedCss) styleEl.textContent = transformedCss;
+        const prevText = styleEl.textContent;
+        if (prevText !== transformedCss) styleEl.textContent = transformedCss;
+        let attached = false;
         if (isNew || !styleEl.parentNode) {
           if (
             sourceNode &&
@@ -658,10 +774,13 @@
             typeof sourceNode.parentNode.insertBefore === "function"
           ) {
             sourceNode.parentNode.insertBefore(styleEl, sourceNode.nextSibling || null);
+            attached = true;
           } else if (fallbackContainer) {
             fallbackContainer.appendChild(styleEl);
+            attached = true;
           }
         }
+        if (isNew || attached || prevText !== transformedCss) renderedCssRevision++;
         existing.transformedCss = transformedCss;
         existing.styleEl = styleEl;
         processedSources.set(sourceNode, existing);
@@ -669,7 +788,11 @@
       }
 
       // Document source: constructed adopted stylesheet replacing the readable source.
+      const prevTransformedCss = existing.transformedCss || "";
+      const prevReplaceSource = Boolean(existing.replaceSource);
+      const prevMedia = existing.media || "";
       if (!transformedCss) {
+        if (existing.sheet || existing.transformedCss) renderedCssRevision++;
         existing.sheet = null;
         existing.transformedCss = "";
         existing.replaceSource = false;
@@ -717,6 +840,7 @@
         }
       }
       if (!applied || !sheet) {
+        if (existing.sheet || existing.transformedCss) renderedCssRevision++;
         existing.sheet = null;
         existing.transformedCss = "";
         existing.replaceSource = false;
@@ -727,10 +851,14 @@
         return;
       }
 
+      const nextMedia = options && options.media ? options.media : "";
+      if (prevTransformedCss !== css || prevReplaceSource !== replaceSource || prevMedia !== nextMedia) {
+        renderedCssRevision++;
+      }
       existing.sheet = sheet;
       existing.transformedCss = css;
       existing.replaceSource = replaceSource;
-      existing.media = options && options.media ? options.media : "";
+      existing.media = nextMedia;
       if (replaceSource) {
         disableSourceSheet(sourceNode, existing);
         // A source the page had already disabled must stay disabled after replacement.
@@ -918,6 +1046,7 @@
         }
         rec = { sig, override };
         adoptedOverrides.set(src, rec);
+        renderedCssRevision++;
       }
       return rec;
     }
@@ -967,6 +1096,7 @@
       try {
         d.adoptedStyleSheets = built.list;
         adoptedRoots.add(d);
+        renderedCssRevision++;
       } catch {
         // Document rejected the list — leave the page untouched
       }
@@ -1127,6 +1257,8 @@
             );
           }
         } else if (access.state === "cross-origin" && /^https?:\/\//i.test(href)) {
+          // Never re-inject rewritten CSS while theme detection has suspended it for sampling.
+          if (cssSuspendedForDetection) continue;
           if (isShadow) {
             // No script injection surface inside shadow roots; leaving the page's own cross-origin
             // stylesheet untouched is safer than placing its fetched text in the shadow DOM.
@@ -1145,37 +1277,40 @@
           prev.href = href;
           prev.inFlightHref = href;
           processedSources.set(link, prev);
-          pendingFetches.push(
-            (async () => {
-              try {
-                const res = await themeCrossOriginCss(href, targetTheme);
-                if (myRunId !== runId || !active) {
-                  if (res && res.ok && res.handle) queueRemoveExternalCss(res.handle);
-                  return;
-                }
-                const entry = processedSources.get(link) || {};
-                entry.inFlightHref = null;
-                if (res && res.ok) {
-                  upsertInjectedHandle(link, res.handle || null);
-                  const updated = processedSources.get(link) || entry;
-                  updated.href = href;
-                  updated.loaded = true;
-                  updated.inFlightHref = null;
-                  updated.failed = null;
-                  processedSources.set(link, updated);
-                } else {
-                  entry.failed = (res && res.error) || "fetch failed";
-                  processedSources.set(link, entry);
-                }
-              } catch (err) {
-                const entry = processedSources.get(link);
-                if (entry) {
-                  entry.inFlightHref = null;
-                  entry.failed = (err && err.message) || "fetch failed";
-                }
+          const fetchPromise = (async () => {
+            try {
+              const res = await themeCrossOriginCss(href, targetTheme);
+              if (myRunId !== runId || !active || cssSuspendedForDetection) {
+                if (res && res.ok && res.handle) queueRemoveExternalCss(res.handle);
+                const cur = processedSources.get(link);
+                if (cur && cur.inFlightHref === href) cur.inFlightHref = null;
+                return;
               }
-            })()
-          );
+              const entry = processedSources.get(link) || {};
+              entry.inFlightHref = null;
+              if (res && res.ok) {
+                upsertInjectedHandle(link, res.handle || null);
+                const updated = processedSources.get(link) || entry;
+                updated.href = href;
+                updated.loaded = true;
+                updated.inFlightHref = null;
+                updated.failed = null;
+                processedSources.set(link, updated);
+              } else {
+                entry.failed = (res && res.error) || "fetch failed";
+                processedSources.set(link, entry);
+              }
+            } catch (err) {
+              const entry = processedSources.get(link);
+              if (entry) {
+                entry.inFlightHref = null;
+                entry.failed = (err && err.message) || "fetch failed";
+              }
+            }
+          })();
+          pendingFetches.push(fetchPromise);
+          pendingExternalCssFetches.add(fetchPromise);
+          fetchPromise.finally(() => pendingExternalCssFetches.delete(fetchPromise));
         }
       }
 
@@ -1195,7 +1330,11 @@
      * replaced or whose rules changed. Called on page-world hook events and by a light poll.
      * Resolves to true when anything was re-processed.
      */
-    async function checkSheetChanges() {
+    function checkSheetChanges() {
+      return enqueueOperation(checkSheetChangesInternal);
+    }
+
+    async function checkSheetChangesInternal() {
       if (!active || targetTheme === "skip") return false;
       const myRunId = runId;
       const dirtyRoots = new Set();
@@ -1288,6 +1427,9 @@
     }
 
     function restoreProtectedElements() {
+      if (!savedContrastColors.size && !savedInlineProps.size && !savedSvgAttrs.size) return;
+      // One document-level check beats a closest() call per saved element on pages with nothing protected.
+      if (rootProtectionMode(d.documentElement || d) === "none") return;
       // Restore contrast fixes BEFORE inline styles (contrast snapshots can hold rewritten inline values)
       for (const el of Array.from(savedContrastColors.keys())) {
         if (isProtectedElement(el)) restoreContrastForElement(el);
@@ -1309,10 +1451,11 @@
       }
 
       const brandShapes = new Map();
+      const isProtected = protectedPredicateForMode(rootProtectionMode(root));
       let count = 0;
       for (const el of targets) {
         if (count >= MAX_INLINE_SCAN) break;
-        if (isProtectedElement(el) || isInlineIgnored(el)) {
+        if (isProtected(el) || isInlineIgnored(el)) {
           restoreContrastForElement(el);
           restoreInlineStylesForElement(el);
           continue;
@@ -1459,18 +1602,34 @@
       }
     }
 
+    function svgPixelAttr(el, name) {
+      const raw = el && typeof el.getAttribute === "function" ? el.getAttribute(name) : null;
+      if (!raw) return -1;
+      const m = /^\s*(\d+(?:\.\d+)?)(?:px)?\s*$/i.exec(raw);
+      return m ? parseFloat(m[1]) : -1;
+    }
+
     /** Icons/glyphs (small side <= 40px, or not laid out, e.g. sprite <symbol>s) use the text role. */
     function isIconLikeSvg(el, sizeCache) {
       const owner = (typeof el.closest === "function" && el.closest("svg")) || el;
       if (sizeCache.has(owner)) return sizeCache.get(owner);
       let iconLike = true;
-      try {
-        if (typeof owner.getBoundingClientRect === "function") {
-          const r = owner.getBoundingClientRect();
-          if (r && r.width > 0 && r.height > 0) iconLike = Math.min(r.width, r.height) <= SVG_ICON_MAX_PX;
+      // Most SVG icons carry explicit pixel width/height attributes; trusting them avoids a
+      // synchronous layout read for every icon in the contrast/SVG pass (layout is invalidated by
+      // the stylesheet rewrite). Larger or percentage-sized roots still measure.
+      const attrW = svgPixelAttr(owner, "width");
+      const attrH = svgPixelAttr(owner, "height");
+      if (attrW > 0 && attrH > 0 && Math.min(attrW, attrH) <= SVG_ICON_MAX_PX) {
+        iconLike = true;
+      } else {
+        try {
+          if (typeof owner.getBoundingClientRect === "function") {
+            const r = owner.getBoundingClientRect();
+            if (r && r.width > 0 && r.height > 0) iconLike = Math.min(r.width, r.height) <= SVG_ICON_MAX_PX;
+          }
+        } catch {
+          // Keep the default
         }
-      } catch {
-        // Keep the default
       }
       sizeCache.set(owner, iconLike);
       return iconLike;
@@ -1678,11 +1837,12 @@
       const sizeCache = new Map();
       const brandShapes = new Map();
       const brandGrads = new Map();
+      const isProtected = protectedPredicateForMode(rootProtectionMode(root));
       const writes = [];
       const paint = colorEngine.paintOpts(cssOpts());
       for (const el of targets) {
         if (!el || el.namespaceURI !== SVG_NS) continue;
-        if (isProtectedElement(el) || isInlineIgnored(el)) {
+        if (isProtected(el) || isInlineIgnored(el)) {
           if (savedSvgAttrs.has(el)) writes.push({ el, restore: true });
           continue;
         }
@@ -1750,7 +1910,9 @@
      * background that is (an ancestor `depth` levels up, or a surface found by hit-testing), when nothing
      * translucent sits in between; owner is null otherwise.
      */
-    function getEffectiveBackground(el, hitBudget, info) {
+    function resolveBackgroundChain(el, readCS, cache) {
+      const getStyle = readCS || getCS;
+      if (cache && cache.has(el)) return cache.get(el);
       const canvas =
         targetTheme === "light"
           ? { r: 250, g: 250, b: 250, a: 1 }
@@ -1762,19 +1924,41 @@
       let depth = 0;
       let accumulatedAlpha = 0;
       let foundNonRootSurface = false;
-      if (info) {
-        info.owner = null;
-        info.depth = 0;
-      }
+      // Ancestors visited before any translucent layer: each one's own chain upward equals the
+      // result computed from el, only with fewer steps to the surface (safe to share via cache).
+      let eligibleAncestors = [];
+      let cachedHit = false;
+      let resultDepth = 0;
 
       while (cur && cur.nodeType === 1) {
+        if (cache && layers.length === 0) {
+          if (cache.has(cur)) {
+            const cached = cache.get(cur);
+            if (!cached) {
+              for (const node of eligibleAncestors) cache.set(node, null);
+              cache.set(el, null);
+              return null;
+            }
+            base = cached.base;
+            baseOwner = cached.baseOwner;
+            foundNonRootSurface = cached.foundNonRootSurface;
+            if (cached.layers && cached.layers.length) {
+              for (const layer of cached.layers) layers.push(layer);
+              accumulatedAlpha = cached.accumulatedAlpha;
+            }
+            resultDepth = depth + cached.depth;
+            cachedHit = true;
+            break;
+          }
+        }
         const isRootEl = cur === d.body || cur === d.documentElement;
         let cs;
         try {
-          cs = getCS(cur);
+          cs = getStyle(cur);
         } catch {
           cs = null;
         }
+        if (layers.length === 0) eligibleAncestors.push(cur);
         if (cs) {
           const hasBgImage = Boolean(cs.backgroundImage && cs.backgroundImage !== "none");
           // Text sits over a photo painted on this element (even when the element also paints an opaque
@@ -1782,6 +1966,10 @@
           // page-level body/html background layer: contrast against the pixels is unknowable, so leave it
           // alone. Cards with their own opaque background break out above before reaching body.
           if (hasBgImage && (isRootEl || cs.backgroundImage.indexOf("url(") !== -1)) {
+            if (cache) {
+              for (const node of eligibleAncestors) cache.set(node, null);
+              cache.set(el, null);
+            }
             return null;
           }
           const parsed = colorEngine.parseColor(cs.backgroundColor);
@@ -1791,6 +1979,7 @@
               if (!isRootEl) baseOwner = cur;
               accumulatedAlpha = 1;
               if (!isRootEl) foundNonRootSurface = true;
+              resultDepth = depth;
               break;
             }
             layers.push(parsed);
@@ -1799,11 +1988,16 @@
             // so a distant hero background-image on <body> does not disable contrast fixes inside cards.
             if (accumulatedAlpha >= 0.7) {
               if (!isRootEl) foundNonRootSurface = true;
+              resultDepth = depth;
               break;
             }
           }
           // Skip auto-contrast only when text sits directly over a gradient without an opaque card behind it
           if (hasBgImage) {
+            if (cache) {
+              for (const node of eligibleAncestors) cache.set(node, null);
+              cache.set(el, null);
+            }
             return null;
           }
         }
@@ -1812,13 +2006,48 @@
           (typeof cur.getRootNode === "function" ? cur.getRootNode().host || null : null);
         depth++;
       }
+      if (!cachedHit && cur === null) resultDepth = depth;
+
+      const result = { base, baseOwner, layers, depth: resultDepth, accumulatedAlpha, foundNonRootSurface };
+      if (cache) {
+        // Store per-node depth values (the shared base/layers are stable during the read pass).
+        for (let i = 0; i < eligibleAncestors.length; i++) {
+          const node = eligibleAncestors[i];
+          if (node === el) {
+            cache.set(node, result);
+          } else {
+            cache.set(node, { ...result, depth: Math.max(0, resultDepth - i) });
+          }
+        }
+        if (!cache.has(el)) cache.set(el, result);
+      }
+      return result;
+    }
+
+    /**
+     * The color painted behind el's text. info (optional) receives { owner, depth }: the element whose opaque
+     * background that is (an ancestor `depth` levels up, or a surface found by hit-testing), when nothing
+     * translucent sits in between; owner is null otherwise.
+     */
+    function getEffectiveBackground(el, hitBudget, info, readCS, bgCache) {
+      const getStyle = readCS || getCS;
+      if (info) {
+        info.owner = null;
+        info.depth = 0;
+      }
+      const chain = resolveBackgroundChain(el, readCS, bgCache);
+      if (!chain) return null;
+      let base = chain.base;
+      let baseOwner = chain.baseOwner;
+      let depth = chain.depth;
+      const layers = chain.layers;
 
       // No non-root ancestor painted an opaque surface (only transparent boxes down to body/html):
       // something that is NOT an ancestor may be painted under the text (thumbnail titles over images,
       // captions over video, positioned cards). Hit-test once.
-      if (!foundNonRootSurface && hitBudget && hitBudget.left > 0) {
+      if (!chain.foundNonRootSurface && hitBudget && hitBudget.left > 0) {
         const hit = {};
-        const under = probeSurfaceUnder(el, hitBudget, hit);
+        const under = probeSurfaceUnder(el, hitBudget, hit, getStyle);
         if (under === MEDIA_UNDER) return null;
         if (under) {
           base = under;
@@ -1843,7 +2072,8 @@
      * a url() background (contrast against pixels is unknowable: leave the text alone), the color of
      * the first opaque non-ancestor surface, or null when nothing useful was found.
      */
-    function probeSurfaceUnder(el, hitBudget, info) {
+    function probeSurfaceUnder(el, hitBudget, info, readCS) {
+      const getStyle = readCS || getCS;
       if (typeof el.getBoundingClientRect !== "function") return null;
       const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : d;
       const probeRoot =
@@ -1878,7 +2108,7 @@
         if (below.tagName && MEDIA_TAGS.has(below.tagName.toUpperCase())) return MEDIA_UNDER;
         let cs;
         try {
-          cs = getCS(below);
+          cs = getStyle(below);
         } catch {
           continue;
         }
@@ -1912,8 +2142,11 @@
      * do the same so their edge is visible again. Stored like a contrast fix (reversible, never re-read as
      * a page inline color, and restored before inline styles).
      */
-    function elevateFloatingSurfaces(root) {
+    function elevateFloatingSurfaces(root, protectionMode) {
       if (targetTheme !== "dark" || !root) return;
+      const isProtected = protectedPredicateForMode(
+        protectionMode || rootProtectionMode(root)
+      );
       const list = [];
       try {
         if (root.nodeType === 1 && typeof root.matches === "function" && root.matches(FLOATING_SELECTOR)) list.push(root);
@@ -1930,7 +2163,7 @@
       const vh = (w && w.innerHeight) || 0;
       const writes = [];
       for (const el of list) {
-        if (isProtectedElement(el)) continue;
+        if (isProtected(el)) continue;
         let cs;
         try {
           cs = getCS(el);
@@ -2054,8 +2287,11 @@
           }
         }
       }
+      const protectionMode = rootProtectionMode(root);
+      if (protectionMode === "all") return;
+      const isProtected = protectedPredicateForMode(protectionMode);
       // Before measuring text, so tooltip/menu text is checked against the lifted surface
-      if (guardOn) elevateFloatingSurfaces(root);
+      if (guardOn) elevateFloatingSurfaces(root, protectionMode);
 
       const scanRoots = [];
       if (contrastOnly) {
@@ -2108,22 +2344,33 @@
       const pendingWrites = [];
       let checked = 0;
       const hitBudget = { left: MAX_HIT_TESTS };
+      // Every read below happens before the batched write phase, so computed styles shared by
+      // ancestor walks and repeated checks can be read once per element for the whole pass.
+      const passStyleCache = new Map();
+      const bgCache = new Map();
+      const readCS = (el) => {
+        if (passStyleCache.has(el)) return passStyleCache.get(el);
+        let value = null;
+        try {
+          value = getCS(el);
+        } catch {
+          value = null;
+        }
+        passStyleCache.set(el, value);
+        return value;
+      };
 
       // Pure READ phase (zero DOM mutations)
       for (const el of candidates) {
         if (checked >= MAX_CONTRAST_SCAN) break;
-        if (isProtectedElement(el)) continue;
+        if (isProtected(el)) continue;
         const isInput = isTextFormControl(el);
         const hasText = hasDirectNonWhitespaceText(el);
-        const isMaskIcon = targetTheme === "dark" && !isInput && !hasText && isSmallInteractiveMaskIcon(el, getCS);
+        const isMaskIcon = targetTheme === "dark" && !isInput && !hasText && isSmallInteractiveMaskIcon(el, readCS);
         if (!isInput && !hasText && !isMaskIcon) continue;
 
-        let cs;
-        try {
-          cs = getCS(el);
-        } catch {
-          continue;
-        }
+        const cs = readCS(el);
+        if (!cs) continue;
         if (cs.display === "none" || cs.visibility === "hidden") continue;
 
         // CSS mask icons are monochrome glyphs painted with background-color. Keep them in step with
@@ -2131,16 +2378,12 @@
         if (isMaskIcon) {
           const iconFg = colorEngine.parseColor(cs.backgroundColor);
           if (!iconFg || iconFg.a < 0.2 || !el.parentElement) continue;
-          const bg = getEffectiveBackground(el.parentElement);
+          const bg = getEffectiveBackground(el.parentElement, null, null, readCS, bgCache);
           if (!bg) continue;
           const ratio = colorEngine.effectiveContrast(iconFg, bg);
           if (ratio >= 3) continue;
-          let textColor = null;
-          try {
-            textColor = colorEngine.parseColor(getCS(el.parentElement).color);
-          } catch {
-            textColor = null;
-          }
+          const parentCS = readCS(el.parentElement);
+          const textColor = parentCS ? colorEngine.parseColor(parentCS.color) : null;
           const parentText = textColor && colorEngine.effectiveContrast(textColor, bg) >= 3
             ? textColor
             : colorEngine.ensureContrast(iconFg, bg, 3);
@@ -2158,7 +2401,7 @@
 
         checked++;
         let bgInfo = {};
-        let bg = getEffectiveBackground(el, null, bgInfo);
+        let bg = getEffectiveBackground(el, null, bgInfo, readCS, bgCache);
         if (!bg) continue;
         // WCAG 1.4.3 / 1.4.6: large text (>= 24px, or >= 18.66px bold) has a lower threshold.
         // Elements picked with "High contrast" enforce at least AAA clarity even if the page guard is Off/AA.
@@ -2177,7 +2420,7 @@
         // (image/video -> leave alone; a positioned card -> measure against it). Capped per pass.
         if (ratio < target && hitBudget.left > 0) {
           bgInfo = {};
-          bg = getEffectiveBackground(el, hitBudget, bgInfo);
+          bg = getEffectiveBackground(el, hitBudget, bgInfo, readCS, bgCache);
           if (!bg) continue;
           ratio = colorEngine.effectiveContrast(fg, bg);
           if (ratio >= target && !prefersWhiteText(fg, bg)) continue;
@@ -2254,11 +2497,13 @@
           injectedShadowStyles.delete(entry.styleEl);
           entry.styleEl = null;
           entry.transformedCss = "";
+          renderedCssRevision++;
         }
         if (entry.sheet) {
           entry.sheet = null;
           entry.transformedCss = "";
           entry.replaceSource = false;
+          renderedCssRevision++;
         }
         if (entry.injectedHandle) {
           queueRemoveExternalCss(entry.injectedHandle);
@@ -2301,8 +2546,25 @@
       restoreSvgAttributes();
     }
 
-    async function enable({ contrastLevel: level = "AAA", theme, detect, hints } = {}) {
+    function enqueueOperation(fn) {
+      const run = operationChain.then(fn, fn);
+      operationChain = run.then(() => undefined, () => undefined);
+      return run;
+    }
+
+    function enable(options = {}) {
+      pendingEnable = enableInternal(options).finally(() => {
+        pendingEnable = null;
+      });
+      return pendingEnable;
+    }
+
+    async function enableInternal({ contrastLevel: level = "AAA", theme, detect, hints } = {}) {
       const myRunId = ++runId;
+      // While the parser is still building the document, the DCL refresh below will run the
+      // inline/SVG/contrast passes once with the whole body; doing them here too duplicates a full
+      // document scan on every load.
+      const deferBodyPass = d.readyState === "loading";
       if (setContrastLevel(level)) invalidateProcessedSources();
       setThemePrefs({ theme, detect, hints });
 
@@ -2319,11 +2581,19 @@
 
       await processStylesheetsInRoot(d, myRunId, false);
       if (myRunId !== runId || !active) return;
+      if (pendingExternalCssFetches.size > 0) {
+        await Promise.allSettled(Array.from(pendingExternalCssFetches));
+        if (myRunId !== runId || !active) return;
+      }
 
       if (d.body) {
+        if (deferBodyPass) {
+          needsBodyPass = true;
+          return;
+        }
         restoreProtectedElements();
-        rewriteInlineStyles(d.body);
         rewriteSvgAttributes(d.body);
+        rewriteInlineStyles(d.body);
         if (isGuardOn() || hasContrastOverrides(d.body)) {
           runAutoContrast(d.body);
         } else {
@@ -2332,7 +2602,16 @@
       }
     }
 
-    async function refresh({
+    function refresh(options = {}) {
+      return enqueueOperation(async () => {
+        if (pendingEnable) {
+          try { await pendingEnable; } catch {}
+        }
+        return refreshInternal(options);
+      });
+    }
+
+    async function refreshInternal({
       contrastLevel: level = contrastLevel,
       theme,
       detect,
@@ -2340,8 +2619,10 @@
       redetectTheme = false,
       rescanStylesheets = true,
       roots = null,
+      skipUnchanged = false,
     } = {}) {
       if (!active) return;
+      let forceFullPass = Boolean(redetectTheme);
       if ((theme !== undefined || detect !== undefined || hints !== undefined) &&
           setThemePrefs({
             theme: theme === undefined ? preferTheme : theme,
@@ -2349,6 +2630,7 @@
             hints,
           })) {
         redetectTheme = true;
+        forceFullPass = true;
       }
       const prevLevel = contrastLevel;
       const sheetTargetChanged = setContrastLevel(level);
@@ -2356,6 +2638,7 @@
         // Restore contrast fixes BEFORE inline styles so original inline colors are never overwritten
         restoreContrastFixes();
         roots = null;
+        forceFullPass = true;
       }
       if (sheetTargetChanged) {
         // Stylesheet text targets changed (AA <-> AAA): regenerate rewritten sheets and inline colors
@@ -2365,6 +2648,7 @@
         restoreSvgAttributes();
         rescanStylesheets = true;
         roots = null;
+        forceFullPass = true;
       }
 
       if (redetectTheme || (d.body && !themeDetectedWithBody)) {
@@ -2375,24 +2659,47 @@
           applyTargetTheme(nextTheme);
           rescanStylesheets = true;
           roots = null;
+          forceFullPass = true;
         } else if (detection.suspended && targetTheme !== "skip") {
           // Verdict unchanged: put back the rewritten external sheets removed for detection.
           rescanStylesheets = true;
         }
       }
-      if (targetTheme === "skip") return;
+      if (targetTheme === "skip") {
+        needsBodyPass = false;
+        return;
+      }
 
       const myRunId = runId;
+      const cssRevisionBefore = renderedCssRevision;
       if (rescanStylesheets) {
         await processStylesheetsInRoot(d, myRunId, false);
         if (myRunId !== runId || !active) return;
       }
+      // A concurrent<link> load handler may already be fetching external CSS. Wait for it so the
+      // contrast pass measures the fully themed page instead of the bare base sheet.
+      if (pendingExternalCssFetches.size > 0) {
+        await Promise.allSettled(Array.from(pendingExternalCssFetches));
+        if (myRunId !== runId || !active) return;
+      }
+      const cssChangedThisPass = renderedCssRevision !== cssRevisionBefore;
+      const hasExplicitRoots = Array.isArray(roots) && roots.length > 0;
+      if (skipUnchanged && !forceFullPass && !cssChangedThisPass && !needsBodyPass && !hasExplicitRoots) {
+        return;
+      }
+      // During parsing the DOM observer sees many transient style/DOM mutations; process new
+      // stylesheets above, then let the single DCL pass handle inline/SVG/contrast for the full body.
+      if (d.readyState === "loading") {
+        needsBodyPass = true;
+        return;
+      }
+      needsBodyPass = false;
 
       restoreProtectedElements();
-      const targetRoots = Array.isArray(roots) && roots.length > 0 ? roots : d.body ? [d.body] : [];
+      const targetRoots = hasExplicitRoots ? roots : d.body ? [d.body] : [];
       for (const r of targetRoots) {
-        rewriteInlineStyles(r);
         rewriteSvgAttributes(r);
+        rewriteInlineStyles(r);
       }
       if (isGuardOn()) {
         for (const r of targetRoots) {
@@ -2410,30 +2717,38 @@
      * Cheap re-check used when the site toggles theme-related attributes: runs detection only and
      * re-processes the page only when the verdict actually changed. Resolves to true on change.
      */
-    async function redetect() {
+    function redetect() {
+      return enqueueOperation(redetectInternal);
+    }
+
+    async function redetectInternal() {
       if (!active) return false;
       const detection = await detectTargetThemeClean();
       if (!active) return false;
       const nextTheme = detection.theme;
       if (nextTheme === targetTheme) {
         if (detection.suspended && targetTheme !== "skip") {
-          await refresh({ rescanStylesheets: true });
+          await refreshInternal({ rescanStylesheets: true });
         }
         return false;
       }
       applyTargetTheme(nextTheme);
-      await refresh({ rescanStylesheets: true });
+      await refreshInternal({ rescanStylesheets: true });
       return true;
     }
 
-    async function processShadowRoot(shadowRoot) {
+    function processShadowRoot(shadowRoot) {
+      return enqueueOperation(() => processShadowRootInternal(shadowRoot));
+    }
+
+    async function processShadowRootInternal(shadowRoot) {
       if (!active || !shadowRoot || targetTheme === "skip") return;
       trackedShadowRoots.add(shadowRoot);
       const myRunId = runId;
       await processStylesheetsInRoot(shadowRoot, myRunId, true);
       if (myRunId !== runId || !active) return;
-      rewriteInlineStyles(shadowRoot);
       rewriteSvgAttributes(shadowRoot);
+      rewriteInlineStyles(shadowRoot);
       if (isGuardOn() || hasContrastOverrides(shadowRoot)) {
         runAutoContrast(shadowRoot);
       }
@@ -2442,6 +2757,7 @@
     function disable() {
       runId++;
       active = false;
+      needsBodyPass = false;
       themeDetectedWithBody = false;
       lastDetection = null;
       if (d.documentElement) {

@@ -163,10 +163,22 @@
     relativeLuminance,
     compositeOver,
     hintSelectors = [],
+    skipSampling = false,
   } = {}) {
     const d = doc || (typeof document !== "undefined" ? document : null);
     if (!d || !d.documentElement) return { dark: false, decided: false, reason: "no-document" };
-    const cs = getCS || ((el) => getComputedStyle(el));
+    const rawCS = getCS || ((el) => getComputedStyle(el));
+    // The 4x4 viewport grid repeatedly walks the same ancestor chains; computed style objects are
+    // live but nothing in this synchronous detection mutates styles, so one lookup per element is safe.
+    const csCache = new Map();
+    const cs = (el) => {
+      let style = csCache.get(el);
+      if (!style) {
+        style = rawCS(el);
+        csCache.set(el, style);
+      }
+      return style;
+    };
     const html = d.documentElement;
     const body = d.body;
 
@@ -198,6 +210,9 @@
       rootScheme = null;
     }
     if (rootScheme === "dark") return { dark: true, decided: true, reason: "computed-color-scheme" };
+    // Callers that have injected their own stylesheet for the page can ask for declarative signals only,
+    // then sample only after their injected CSS is suspended (otherwise they sample their own rewrite).
+    if (skipSampling) return { dark: false, decided: false, reason: "sampling-skipped" };
 
     if (
       !body ||
@@ -215,13 +230,18 @@
     const uaDarkCanvas = rawRootScheme.split(/[\s,]+/).includes("dark") && osDark;
     const defaultCanvas = uaDarkCanvas ? { r: 18, g: 18, b: 18, a: 1 } : { r: 255, g: 255, b: 255, a: 1 };
 
+    const solidBgCache = new Map();
     const solidBg = (el) => {
+      if (solidBgCache.has(el)) return solidBgCache.get(el);
+      let result = null;
       try {
         const c = parseColor(cs(el).backgroundColor);
-        return c && c.a >= 0.75 ? c : null;
+        if (c && c.a >= 0.75) result = c;
       } catch {
-        return null;
+        result = null;
       }
+      solidBgCache.set(el, result);
+      return result;
     };
     const rootBgRaw = solidBg(body) || solidBg(html) || null;
     const canvas = rootBgRaw
@@ -260,13 +280,19 @@
     const lightRoot = Boolean(rootBgRaw && lumOf(canvas) > 0.4);
     const docHeight = Math.max(html.scrollHeight || 0, (body && body.scrollHeight) || 0);
     const scrollY = (win && win.scrollY) || 0;
+    const rectCache = new Map();
     const endsAboveDocEnd = (el) => {
       if (!lightRoot || !el || typeof el.getBoundingClientRect !== "function" || docHeight <= h) return false;
-      try {
-        return el.getBoundingClientRect().bottom + scrollY < docHeight - h * 0.5;
-      } catch {
-        return false;
+      let rect = rectCache.get(el);
+      if (rect === undefined) {
+        try {
+          rect = el.getBoundingClientRect();
+        } catch {
+          rect = null;
+        }
+        rectCache.set(el, rect);
       }
+      return Boolean(rect && rect.bottom + scrollY < docHeight - h * 0.5);
     };
     const isFixed = (el) => {
       try {

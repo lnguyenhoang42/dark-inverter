@@ -1402,6 +1402,9 @@
         }
       } else if (m.type === "attributes") {
         if (!target || target.nodeType !== Node.ELEMENT_NODE) continue;
+        // Our own marker attributes (SVG/contrast/img marks) are not page changes; reacting to
+        // them re-queued a refresh for every element the DCL pass had just themed.
+        if (m.attributeName && m.attributeName.startsWith("data-dark-inverter")) continue;
         // Our own inline writes would otherwise re-trigger a pass forever
         if (m.attributeName === "style" && dynamicEngine.isOwnStyleState(target)) continue;
         noteChanged(target);
@@ -1677,7 +1680,14 @@
         applyOverrides();
         startThemeObserver();
       }
-      await refreshDynamicNow({ redetectTheme: true, rescanStylesheets: afterLoad });
+      // DCL detects with <body> present; load only rescans late stylesheets. Re-running clean detection
+      // at load suspends and re-injects cross-origin USER CSS after paint, which visibly flickers itch.io.
+      // refresh() still auto-detects on load when DCL could not decide with a body.
+      await refreshDynamicNow({
+        redetectTheme: !afterLoad,
+        rescanStylesheets: afterLoad,
+        skipUnchanged: afterLoad,
+      });
     }
   }
 

@@ -35,7 +35,67 @@ const cssCache = new Map();
 // Opaque handles for extension-transformed cross-origin CSS injected into top frames (origin: "USER").
 // Raw cross-origin CSS text never enters the content script, and content scripts can never inject arbitrary CSS.
 const injectedExternalCss = new Map(); // tabId -> Map<handle, css>
+const EXTERNAL_CSS_SESSION_PREFIX = "diExtCss:";
 let externalCssHandleSeq = 0;
+
+function externalCssSessionKey(tabId, handle) {
+  return `${EXTERNAL_CSS_SESSION_PREFIX}${tabId}:${handle}`;
+}
+
+// chrome.storage.session survives service-worker idle restarts within a browser session, while the
+// injected USER CSS itself also persists in the tab until explicitly removed. Without this mirror a
+// restarted worker loses the handle -> css map, so remove-external-css cannot call removeCSS with the
+// matching text and the page keeps our dark CSS after detection/disable.
+async function rememberInjectedExternalCss(tabId, handle, css) {
+  let tabMap = injectedExternalCss.get(tabId);
+  if (!tabMap) {
+    tabMap = new Map();
+    injectedExternalCss.set(tabId, tabMap);
+  }
+  tabMap.set(handle, css);
+  try {
+    if (chrome.storage.session) {
+      await chrome.storage.session.set({ [externalCssSessionKey(tabId, handle)]: css });
+    }
+  } catch {
+    // Quota/storage failure: the in-memory map still handles removal while this worker lives.
+  }
+}
+
+async function takeInjectedExternalCss(tabId, handle) {
+  const tabMap = injectedExternalCss.get(tabId);
+  let css = tabMap ? tabMap.get(handle) : null;
+  if (tabMap && tabMap.has(handle)) {
+    tabMap.delete(handle);
+    if (tabMap.size === 0) injectedExternalCss.delete(tabId);
+  }
+  const key = externalCssSessionKey(tabId, handle);
+  if (chrome.storage.session) {
+    try {
+      const stored = await chrome.storage.session.get(key);
+      if (css == null && stored && typeof stored[key] === "string") css = stored[key];
+      if (stored && Object.prototype.hasOwnProperty.call(stored, key)) {
+        await chrome.storage.session.remove(key).catch(() => {});
+      }
+    } catch {
+      // Fall back to the in-memory value.
+    }
+  }
+  return typeof css === "string" ? css : null;
+}
+
+function forgetTabInjectedExternalCss(tabId) {
+  const oldMap = injectedExternalCss.get(tabId);
+  injectedExternalCss.delete(tabId);
+  if (!chrome.storage.session) return;
+  const keys = [];
+  if (oldMap) {
+    for (const handle of oldMap.keys()) keys.push(externalCssSessionKey(tabId, handle));
+  }
+  if (keys.length > 0) {
+    chrome.storage.session.remove(keys).catch(() => {});
+  }
+}
 
 // Smart icon inversion: small images are fetched (no cookies) only so the content script can sample
 // their pixels; bytes are never injected into the page.
@@ -1162,12 +1222,16 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.tabs.onUpdated.addListener(async (_tabId, changeInfo, tab) => {
   if (!changeInfo.url && changeInfo.status !== "loading" && changeInfo.status !== "complete") return;
-  await updateBadgeForTab(tab);
+  // Clear navigation-scoped state BEFORE any await. A new page's document_start content script can
+  // request theme-external-css while updateBadgeForTab is still pending; deleting the map afterwards
+  // would drop the fresh handle while its USER CSS stays injected, so detection could never remove it
+  // and sampled its own dark rewrite as the page theme (itch.io skip/flicker). Verified 2026-12.
   if (changeInfo.status === "loading") {
     syncedTabUrls.delete(_tabId);
-    injectedExternalCss.delete(_tabId);
-    return;
+    forgetTabInjectedExternalCss(_tabId);
   }
+  await updateBadgeForTab(tab);
+  if (changeInfo.status === "loading") return;
   if (!changeInfo.url && changeInfo.status === "complete" && syncedTabUrls.get(_tabId) === tab.url) return;
   if (changeInfo.url || changeInfo.status === "complete") {
     if (await syncTab(tab)) syncedTabUrls.set(_tabId, tab.url);
@@ -1185,7 +1249,18 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   syncedTabUrls.delete(tabId);
-  injectedExternalCss.delete(tabId);
+  forgetTabInjectedExternalCss(tabId);
+  if (chrome.storage.session) {
+    // Also sweep session-mirrored handles from before a worker restart.
+    chrome.storage.session
+      .get(null)
+      .then((all) => {
+        const prefix = `${EXTERNAL_CSS_SESSION_PREFIX}${tabId}:`;
+        const keys = Object.keys(all || {}).filter((key) => key.startsWith(prefix));
+        if (keys.length > 0) return chrome.storage.session.remove(keys);
+      })
+      .catch(() => {});
+  }
 });
 
 chrome.storage.onChanged.addListener(async (changes, area) => {
@@ -1412,15 +1487,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: true, handle: null });
           return;
         }
-        const handle = `di-ext-${++externalCssHandleSeq}`;
+        // Globally unique handles also survive a service-worker restart without colliding.
+        const handle = `di-ext-${Date.now().toString(36)}-${++externalCssHandleSeq}-${Math.random().toString(36).slice(2, 8)}`;
         const css = `/* dark-inverter-dynamic-${handle} */\n${transformed}`;
         await chrome.scripting.insertCSS({ target: { tabId, frameIds: [0] }, css, origin: "USER" });
-        let tabMap = injectedExternalCss.get(tabId);
-        if (!tabMap) {
-          tabMap = new Map();
-          injectedExternalCss.set(tabId, tabMap);
-        }
-        tabMap.set(handle, css);
+        await rememberInjectedExternalCss(tabId, handle, css);
         sendResponse({ ok: true, handle });
       } catch (err) {
         sendResponse({ ok: false, error: err?.message || "External CSS theming failed." });
@@ -1436,18 +1507,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: false, error: "Invalid external CSS removal request." });
       return false;
     }
-    const tabMap = injectedExternalCss.get(tabId);
-    const css = tabMap ? tabMap.get(handle) : null;
-    if (!css) {
+    (async () => {
+      const css = await takeInjectedExternalCss(tabId, handle);
+      if (!css) {
+        sendResponse({ ok: true });
+        return;
+      }
+      try {
+        await chrome.scripting.removeCSS({ target: { tabId, frameIds: [0] }, css, origin: "USER" });
+      } catch {
+        // Nothing left to remove (tab navigated/closed) — treat as success.
+      }
       sendResponse({ ok: true });
-      return false;
-    }
-    tabMap.delete(handle);
-    if (tabMap.size === 0) injectedExternalCss.delete(tabId);
-    chrome.scripting.removeCSS({ target: { tabId, frameIds: [0] }, css, origin: "USER" }).then(
-      () => sendResponse({ ok: true }),
-      () => sendResponse({ ok: true })
-    );
+    })();
     return true;
   }
 
