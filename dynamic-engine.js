@@ -1428,8 +1428,17 @@
 
     function restoreProtectedElements() {
       if (!savedContrastColors.size && !savedInlineProps.size && !savedSvgAttrs.size) return;
-      // One document-level check beats a closest() call per saved element on pages with nothing protected.
-      if (rootProtectionMode(d.documentElement || d) === "none") return;
+      // Include tracked shadow roots: deep host >>> inner overrides are invisible to document queries.
+      let protectedRootFound = rootProtectionMode(d.documentElement || d) !== "none";
+      if (!protectedRootFound) {
+        for (const root of trackedShadowRoots) {
+          if (root && rootProtectionMode(root) !== "none") {
+            protectedRootFound = true;
+            break;
+          }
+        }
+      }
+      if (!protectedRootFound) return;
       // Restore contrast fixes BEFORE inline styles (contrast snapshots can hold rewritten inline values)
       for (const el of Array.from(savedContrastColors.keys())) {
         if (isProtectedElement(el)) restoreContrastForElement(el);
@@ -2553,10 +2562,11 @@
     }
 
     function enable(options = {}) {
-      pendingEnable = enableInternal(options).finally(() => {
-        pendingEnable = null;
+      const wrapped = enableInternal(options).finally(() => {
+        if (pendingEnable === wrapped) pendingEnable = null;
       });
-      return pendingEnable;
+      pendingEnable = wrapped;
+      return wrapped;
     }
 
     async function enableInternal({ contrastLevel: level = "AAA", theme, detect, hints } = {}) {

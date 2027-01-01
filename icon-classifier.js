@@ -31,6 +31,7 @@
   const SAMPLE_SIDE = 32; // decode at most 32x32 (~1000 pixels)
   const MAX_CANDIDATES = 2000; // pages with more candidates are skipped entirely
   const MAX_CONCURRENT = 4;
+  const MAX_IMAGE_BYTES = 512000;
   const MAX_VERDICTS = 600;
   const URL_DENYLIST = /avatar|photo|flag|emoji/i;
   const CANDIDATE_SELECTOR =
@@ -326,7 +327,7 @@
 
     function resolveUrl(raw) {
       if (!raw) return null;
-      if (raw.startsWith("data:")) return raw.startsWith("data:image/") ? raw : null;
+      if (/^data:/i.test(raw)) return /^data:image\//i.test(raw) ? raw : null;
       try {
         const u = new URL(raw, d.baseURI || (d.location && d.location.href) || undefined);
         return u.protocol === "http:" || u.protocol === "https:" ? u.href : null;
@@ -452,7 +453,7 @@
         const prevUrl = markedUrl.get(el);
         if (prevUrl !== undefined && prevUrl !== url) unmark(el); // image swapped (lazy loading, state)
         if (!url || prevUrl === url) continue;
-        if (URL_DENYLIST.test(url.startsWith("data:") ? "" : url)) continue;
+        if (URL_DENYLIST.test(/^data:/i.test(url) ? "" : url)) continue;
         out.push({ el, url });
       }
       return out;
@@ -476,7 +477,7 @@
     function trySampleLoadedImg(el, url) {
       if (!el || el.tagName !== "IMG") return null;
       if (!(el.naturalWidth > 0 && el.naturalHeight > 0)) return null;
-      if (url.startsWith("data:") || /\.svg(?:[?#]|$)/i.test(url)) return null;
+      if (/^data:/i.test(url) || /\.svg(?:[?#]|$)/i.test(url)) return null;
       if (typeof OffscreenCanvas !== "function") return null;
       try {
         const scale = Math.min(1, SAMPLE_SIDE / Math.max(el.naturalWidth, el.naturalHeight, 1));
@@ -492,17 +493,68 @@
       }
     }
 
+    function cancelImageResponse(res) {
+      try {
+        if (res && res.body && typeof res.body.cancel === "function") {
+          res.body.cancel().catch(() => {});
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
     async function fetchSameOriginImage(url) {
       if (typeof fetch !== "function") return null;
       try {
         const res = await fetch(url, { credentials: "omit", redirect: "manual" });
-        if (!res || !res.ok || res.type === "opaqueredirect") return null;
+        if (!res || !res.ok || res.type === "opaqueredirect") {
+          cancelImageResponse(res);
+          return null;
+        }
         const type = res.headers && typeof res.headers.get === "function"
           ? (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase()
           : "";
-        if (!type.startsWith("image/")) return null;
-        const buf = new Uint8Array(await res.arrayBuffer());
-        if (buf.byteLength > 512000) return null;
+        if (!type.startsWith("image/")) {
+          cancelImageResponse(res);
+          return null;
+        }
+        const contentLength = res.headers && typeof res.headers.get === "function"
+          ? Number(res.headers.get("content-length") || "0")
+          : 0;
+        if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_BYTES) {
+          cancelImageResponse(res);
+          return null;
+        }
+        let buf;
+        if (res.body && typeof res.body.getReader === "function") {
+          const reader = res.body.getReader();
+          const chunks = [];
+          let total = 0;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              total += value.byteLength;
+              if (total > MAX_IMAGE_BYTES) {
+                try { await reader.cancel(); } catch {}
+                return null;
+              }
+              chunks.push(value);
+            }
+          } catch {
+            try { await reader.cancel(); } catch {}
+            return null;
+          }
+          buf = new Uint8Array(total);
+          let offset = 0;
+          for (const chunk of chunks) {
+            buf.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+        } else {
+          buf = new Uint8Array(await res.arrayBuffer());
+          if (buf.byteLength > MAX_IMAGE_BYTES) return null;
+        }
         let bin = "";
         const CHUNK = 0x8000;
         for (let i = 0; i < buf.length; i += CHUNK) {
@@ -515,7 +567,7 @@
     }
 
     async function classifyUrl(url, t, el) {
-      if (url.startsWith("data:")) {
+      if (/^data:/i.test(url)) {
         const res = readDataUrl(url);
         if (!res || !res.ok || typeof res.data !== "string" || typeof res.type !== "string") return "keep";
         const bytes = base64ToBytes(res.data);
