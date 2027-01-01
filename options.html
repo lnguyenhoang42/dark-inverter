@@ -1436,7 +1436,10 @@
           <p id="updateStatus" class="note-soft" role="status" aria-live="polite"></p>
         </div>
         <div class="panel upd-list-wrap">
-          <p class="sub-h">Update log</p>
+          <div class="view-head upd-view-head">
+            <p class="sub-h">Update log</p>
+            <button type="button" id="clearUpdateLogBtn" class="btn-ghost" hidden>Clear log</button>
+          </div>
           <ul id="updateLogList" class="ulog"></ul>
           <p id="updateLogEmpty" class="empty" hidden>No checks yet.</p>
         </div>

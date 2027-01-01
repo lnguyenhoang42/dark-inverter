@@ -153,6 +153,7 @@
   const updateLogList = $("updateLogList");
   const updateLogEmpty = $("updateLogEmpty");
   const updateAvailable = $("updateAvailable");
+  const clearUpdateLogBtn = $("clearUpdateLogBtn");
 
   const RELEASES_PAGE_URL = "https://github.com/lnguyenhoang42/dark-inverter/releases";
   const HEALTH_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -195,6 +196,7 @@
     folderRenameMode: false,
     clearAllArmed: false,
     clearHealthArmed: false,
+    clearUpdateLogArmed: false,
     deleteFolderArmedId: null,
     problemFilter: "all",
     pendingFocusKey: null,
@@ -210,6 +212,7 @@
   let problemsStatusTimer = null;
   let clearAllTimer = null;
   let clearHealthTimer = null;
+  let clearUpdateLogTimer = null;
   let deleteFolderTimer = null;
   let storageRefreshTimer = null;
   let updatesMessageTimer = null;
@@ -4015,6 +4018,29 @@
     }
   }
 
+  async function dismissProblem(problem) {
+    try {
+      const res = await sendRuntimeMessage({
+        type: "problem-dismiss",
+        problem: {
+          kind: problem.kind,
+          at: problem.at,
+          area: problem.area,
+          origin: problem.origin,
+          path: problem.path,
+          selector: problem.selector,
+          code: problem.code,
+          statusKey: problem.statusKey,
+        },
+      });
+      if (!res || !res.ok) throw new Error((res && res.error) || "No response from the background service worker.");
+      await refreshAll();
+      showProblemsStatus("Dismissed that problem.");
+    } catch (err) {
+      showProblemsStatus(`Could not dismiss the problem: ${(err && err.message) || err}`, true);
+    }
+  }
+
   function buildProblemCard(problem) {
     const card = document.createElement("div");
     card.className = "problem" + (problem.level === "info" ? " info" : "");
@@ -4099,6 +4125,9 @@
           removeProblemOverride(overrideKeys, problem.selector)
         );
       }
+      if (problem.kind === "health" || problem.kind === "override-missing") {
+        addBtn("Dismiss", "btn-ghost", "dismiss", () => dismissProblem(problem));
+      }
       addBtn("Copy details", "btn-ghost", "copy", (e) => copyProblemDetails(problem, e.currentTarget));
     }
     body.appendChild(fix);
@@ -4133,6 +4162,16 @@
     if (!state.clearHealthArmed) return;
     state.clearHealthArmed = false;
     if (clearHealthBtn.isConnected) clearHealthBtn.textContent = "Clear log";
+  }
+
+  function resetClearUpdateLogArm() {
+    if (clearUpdateLogTimer) {
+      clearTimeout(clearUpdateLogTimer);
+      clearUpdateLogTimer = null;
+    }
+    if (!state.clearUpdateLogArmed) return;
+    state.clearUpdateLogArmed = false;
+    if (clearUpdateLogBtn && clearUpdateLogBtn.isConnected) clearUpdateLogBtn.textContent = "Clear log";
   }
 
   function renderProblems() {
@@ -4451,6 +4490,11 @@
     }
     updateLogList.hidden = logItems.length === 0;
     updateLogEmpty.hidden = logItems.length > 0;
+    if (clearUpdateLogBtn) {
+      clearUpdateLogBtn.hidden = logItems.length === 0;
+      clearUpdateLogBtn.disabled = logItems.length === 0;
+      if (!logItems.length) resetClearUpdateLogArm();
+    }
 
     updateAvailable.replaceChildren();
     const latest = cache && cache.latest && typeof cache.latest === "object" ? cache.latest : null;
@@ -4892,6 +4936,27 @@
     clearHealthBtn.addEventListener("blur", resetClearHealthArm);
 
     // Updates.
+    if (clearUpdateLogBtn) {
+      clearUpdateLogBtn.addEventListener("click", async () => {
+        if (!state.clearUpdateLogArmed) {
+          state.clearUpdateLogArmed = true;
+          clearUpdateLogBtn.textContent = "Confirm clear";
+          if (clearUpdateLogTimer) clearTimeout(clearUpdateLogTimer);
+          clearUpdateLogTimer = setTimeout(resetClearUpdateLogArm, 5000);
+          return;
+        }
+        resetClearUpdateLogArm();
+        try {
+          const res = await sendRuntimeMessage({ type: "update-log-clear" });
+          if (!res || !res.ok) throw new Error((res && res.error) || "No response from the background service worker.");
+          await refreshAll();
+          setUpdatesMessage("Cleared the update log.", false, true);
+        } catch (err) {
+          setUpdatesMessage(`Could not clear the update log: ${(err && err.message) || err}`, true, false);
+        }
+      });
+      clearUpdateLogBtn.addEventListener("blur", resetClearUpdateLogArm);
+    }
     checkUpdatesBtn.addEventListener("click", async () => {
       if (state.updatesBusy) return;
       state.updatesBusy = true;

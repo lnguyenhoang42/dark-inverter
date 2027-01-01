@@ -1394,6 +1394,88 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg?.type === "problem-dismiss") {
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ ok: false, error: "Only extension pages can dismiss problems." });
+      return false;
+    }
+    const problem = msg.problem && typeof msg.problem === "object" ? msg.problem : null;
+    if (!problem) {
+      sendResponse({ ok: false, error: "Missing problem details." });
+      return false;
+    }
+    const afterStatus = overrideStatusQueue;
+    const afterHealth = healthWriteQueue;
+    const task = afterStatus
+      .then(() => afterHealth)
+      .then(async () => {
+        const stored = await chrome.storage.local.get(["healthLog", "overrideStatus"]);
+        let nextHealth = Array.isArray(stored.healthLog) ? stored.healthLog : [];
+        if (problem.kind === "health") {
+          let removed = false;
+          nextHealth = nextHealth.filter((record) => {
+            if (!record || removed) return true;
+            const matches =
+              record.at === problem.at &&
+              record.code === problem.code &&
+              (record.area || "") === (problem.area || "") &&
+              (record.origin || "") === (problem.origin || "") &&
+              (record.path || "") === (problem.path || "") &&
+              (record.selector || "") === (problem.selector || "");
+            if (matches) removed = true;
+            return !matches;
+          });
+        }
+
+        const norm = matcher.normalizeOverrideStatus(stored.overrideStatus);
+        const nextStatus = {};
+        let statusTargetUrl = "";
+        if (
+          problem.kind === "health" &&
+          problem.code === "override-not-found" &&
+          problem.selector &&
+          problem.origin
+        ) {
+          statusTargetUrl = `${problem.origin}${problem.path || "/"}`;
+        }
+        for (const [key, entry] of Object.entries(norm)) {
+          let missing = entry.missing;
+          const dismissStatus =
+            problem.selector &&
+            ((problem.kind === "override-missing" && key === problem.statusKey) ||
+              (statusTargetUrl &&
+                matcher.matchesSitePattern(key, statusTargetUrl)));
+          if (dismissStatus) {
+            missing = missing.filter((selector) => selector !== problem.selector);
+          }
+          if (entry.matched.length || missing.length) {
+            nextStatus[key] = { ...entry, missing };
+          }
+        }
+        await chrome.storage.local.set({ healthLog: nextHealth, overrideStatus: nextStatus });
+        return { ok: true };
+      });
+    healthWriteQueue = task.then(() => undefined, () => undefined);
+    overrideStatusQueue = healthWriteQueue;
+    task.then(
+      (result) => sendResponse(result),
+      (err) => sendResponse({ ok: false, error: err?.message || "Failed to dismiss the problem." })
+    );
+    return true;
+  }
+
+  if (msg?.type === "update-log-clear") {
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ ok: false, error: "Only extension pages can clear the update log." });
+      return false;
+    }
+    chrome.storage.local.set({ updateLog: [] }).then(
+      () => sendResponse({ ok: true }),
+      (err) => sendResponse({ ok: false, error: err?.message || "Failed to clear the update log." })
+    );
+    return true;
+  }
+
   if (msg?.type === "override-status") {
     const pageUrl = getValidatedTopFrameUrl(sender);
     if (!pageUrl) {
