@@ -42,6 +42,19 @@ function externalCssSessionKey(tabId, handle) {
   return `${EXTERNAL_CSS_SESSION_PREFIX}${tabId}:${handle}`;
 }
 
+// Per-tab serialization keeps navigation cleanup ordered with fresh document_start handles.
+const externalCssSessionQueues = new Map();
+function queueExternalCssSessionOp(tabId, task) {
+  const prev = externalCssSessionQueues.get(tabId) || Promise.resolve();
+  const run = prev.then(task, task);
+  const tail = run.then(() => undefined, () => undefined);
+  externalCssSessionQueues.set(tabId, tail);
+  tail.then(() => {
+    if (externalCssSessionQueues.get(tabId) === tail) externalCssSessionQueues.delete(tabId);
+  });
+  return run;
+}
+
 // chrome.storage.session survives service-worker idle restarts within a browser session, while the
 // injected USER CSS itself also persists in the tab until explicitly removed. Without this mirror a
 // restarted worker loses the handle -> css map, so remove-external-css cannot call removeCSS with the
@@ -53,13 +66,20 @@ async function rememberInjectedExternalCss(tabId, handle, css) {
     injectedExternalCss.set(tabId, tabMap);
   }
   tabMap.set(handle, css);
-  try {
-    if (chrome.storage.session) {
-      await chrome.storage.session.set({ [externalCssSessionKey(tabId, handle)]: css });
+  if (!chrome.storage.session) return;
+  await queueExternalCssSessionOp(tabId, async () => {
+    const key = externalCssSessionKey(tabId, handle);
+    try {
+      await chrome.storage.session.set({ [key]: css });
+      // A navigation/teardown may have forgotten this handle while the session write was in flight.
+      const current = injectedExternalCss.get(tabId);
+      if (!current || current.get(handle) !== css) {
+        await chrome.storage.session.remove(key).catch(() => {});
+      }
+    } catch {
+      // Quota/storage failure: the in-memory map still handles removal while this worker lives.
     }
-  } catch {
-    // Quota/storage failure: the in-memory map still handles removal while this worker lives.
-  }
+  });
 }
 
 async function takeInjectedExternalCss(tabId, handle) {
@@ -69,32 +89,36 @@ async function takeInjectedExternalCss(tabId, handle) {
     tabMap.delete(handle);
     if (tabMap.size === 0) injectedExternalCss.delete(tabId);
   }
-  const key = externalCssSessionKey(tabId, handle);
   if (chrome.storage.session) {
-    try {
-      const stored = await chrome.storage.session.get(key);
-      if (css == null && stored && typeof stored[key] === "string") css = stored[key];
-      if (stored && Object.prototype.hasOwnProperty.call(stored, key)) {
-        await chrome.storage.session.remove(key).catch(() => {});
+    await queueExternalCssSessionOp(tabId, async () => {
+      const key = externalCssSessionKey(tabId, handle);
+      try {
+        const stored = await chrome.storage.session.get(key);
+        if (css == null && stored && typeof stored[key] === "string") css = stored[key];
+        if (stored && Object.prototype.hasOwnProperty.call(stored, key)) {
+          await chrome.storage.session.remove(key).catch(() => {});
+        }
+      } catch {
+        // Fall back to the in-memory value.
       }
-    } catch {
-      // Fall back to the in-memory value.
-    }
+    });
   }
   return typeof css === "string" ? css : null;
 }
 
 function forgetTabInjectedExternalCss(tabId) {
-  const oldMap = injectedExternalCss.get(tabId);
   injectedExternalCss.delete(tabId);
   if (!chrome.storage.session) return;
-  const keys = [];
-  if (oldMap) {
-    for (const handle of oldMap.keys()) keys.push(externalCssSessionKey(tabId, handle));
-  }
-  if (keys.length > 0) {
-    chrome.storage.session.remove(keys).catch(() => {});
-  }
+  queueExternalCssSessionOp(tabId, async () => {
+    try {
+      const all = await chrome.storage.session.get(null);
+      const prefix = `${EXTERNAL_CSS_SESSION_PREFIX}${tabId}:`;
+      const keys = Object.keys(all || {}).filter((key) => key.startsWith(prefix));
+      if (keys.length > 0) await chrome.storage.session.remove(keys);
+    } catch {
+      // Storage unavailable: nothing else to clean.
+    }
+  }).catch(() => {});
 }
 
 // Smart icon inversion: small images are fetched (no cookies) only so the content script can sample
@@ -756,32 +780,8 @@ function bytesToBase64(bytes) {
   return btoa(bin);
 }
 
-const CORP_MULTI_PART_SUFFIXES = new Set([
-  "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
-  "com.au", "net.au", "org.au", "edu.au", "gov.au",
-  "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
-  "co.nz", "net.nz", "org.nz",
-  "co.in", "net.in", "org.in",
-  "com.br", "org.br", "net.br",
-  "co.za", "org.za",
-  "com.cn", "org.cn", "net.cn",
-  "com.tw", "org.tw", "net.tw",
-  "com.mx", "org.mx",
-  "com.sg", "org.sg",
-  "com.hk", "org.hk",
-  "co.kr", "or.kr",
-  "com.tr", "org.tr",
-]);
-
 function getRegistrableSite(hostname) {
-  const h = (hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
-  if (!h) return "";
-  if (h.includes(":") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(h) || !h.includes(".")) return h;
-  const labels = h.split(".");
-  if (labels.length <= 2) return h;
-  const lastTwo = labels.slice(-2).join(".");
-  const take = CORP_MULTI_PART_SUFFIXES.has(lastTwo) ? 3 : 2;
-  return labels.slice(-Math.min(labels.length, take)).join(".");
+  return matcher.getRegistrableSite(hostname);
 }
 
 function isCorpAllowed(res, targetUrl, tabUrl) {
@@ -1250,17 +1250,6 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   syncedTabUrls.delete(tabId);
   forgetTabInjectedExternalCss(tabId);
-  if (chrome.storage.session) {
-    // Also sweep session-mirrored handles from before a worker restart.
-    chrome.storage.session
-      .get(null)
-      .then((all) => {
-        const prefix = `${EXTERNAL_CSS_SESSION_PREFIX}${tabId}:`;
-        const keys = Object.keys(all || {}).filter((key) => key.startsWith(prefix));
-        if (keys.length > 0) return chrome.storage.session.remove(keys);
-      })
-      .catch(() => {});
-  }
 });
 
 chrome.storage.onChanged.addListener(async (changes, area) => {
@@ -1335,6 +1324,24 @@ function getValidatedTopFrameUrl(sender) {
     return sender.url;
   }
   return tabUrl;
+}
+
+/** True while the tab still shows the document that originated an async request (hash ignored). */
+async function isTabStillOnUrl(tabId, expectedUrl) {
+  if (!Number.isInteger(tabId)) return false;
+  if (typeof chrome.tabs?.get !== "function") return true;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab || !matcher.isHttpUrl(tab.url)) return false;
+    const normalize = (value) => {
+      const u = new URL(value);
+      u.hash = "";
+      return u.href;
+    };
+    return normalize(tab.url) === normalize(expectedUrl);
+  } catch {
+    return false;
+  }
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -1475,6 +1482,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse(fetched || { ok: false, error: "CSS fetch failed." });
           return;
         }
+        if (!(await isTabStillOnUrl(tabId, pageUrl))) {
+          sendResponse({ ok: false, error: "Page navigated before the stylesheet was applied." });
+          return;
+        }
         const contrastLevel = matcher.resolveContrastLevel(stored, settings.contrast);
         const textContrast = colorEngine.stylesheetTextContrast(contrastLevel);
         // chrome.scripting.insertCSS places extension styles before page author sheets,
@@ -1490,7 +1501,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // Globally unique handles also survive a service-worker restart without colliding.
         const handle = `di-ext-${Date.now().toString(36)}-${++externalCssHandleSeq}-${Math.random().toString(36).slice(2, 8)}`;
         const css = `/* dark-inverter-dynamic-${handle} */\n${transformed}`;
+        if (!(await isTabStillOnUrl(tabId, pageUrl))) {
+          sendResponse({ ok: false, error: "Page navigated before the stylesheet was applied." });
+          return;
+        }
         await chrome.scripting.insertCSS({ target: { tabId, frameIds: [0] }, css, origin: "USER" });
+        if (!(await isTabStillOnUrl(tabId, pageUrl))) {
+          try {
+            await chrome.scripting.removeCSS({ target: { tabId, frameIds: [0] }, css, origin: "USER" });
+          } catch {
+            // Navigation already discarded the injected style.
+          }
+          sendResponse({ ok: false, error: "Page navigated before the stylesheet was applied." });
+          return;
+        }
         await rememberInjectedExternalCss(tabId, handle, css);
         sendResponse({ ok: true, handle });
       } catch (err) {

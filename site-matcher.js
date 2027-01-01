@@ -20,15 +20,145 @@
   const NON_HIERARCHICAL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d+(?:[/?#]|$))/;
   const INVALID_PATH_CHARS_RE = /[\\\x00-\x1f\x7f<>"{}|^`]/;
   const MULTI_PART_PUBLIC_SUFFIXES = new Set([
-    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
-    "com.au", "net.au", "org.au", "edu.au", "gov.au",
-    "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
-    "co.kr", "or.kr", "ne.kr",
-    "com.br", "net.br", "org.br",
-    "com.cn", "net.cn", "org.cn",
-    "com.tw", "org.tw", "com.hk", "com.sg", "com.mx", "com.vn",
-    "co.in", "co.nz", "co.za", "co.id",
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk", "ltd.uk", "plc.uk", "sch.uk",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au", "asn.au", "id.au",
+    "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "ed.jp", "gr.jp", "lg.jp",
+    "co.kr", "or.kr", "ne.kr", "go.kr", "ac.kr", "re.kr",
+    "com.br", "net.br", "org.br", "gov.br", "edu.br",
+    "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
+    "com.tw", "org.tw", "net.tw", "edu.tw", "gov.tw",
+    "com.hk", "org.hk", "net.hk", "edu.hk", "gov.hk",
+    "com.sg", "org.sg", "net.sg", "edu.sg", "gov.sg",
+    "com.mx", "org.mx", "net.mx", "edu.mx", "gob.mx",
+    "com.vn", "org.vn", "net.vn", "edu.vn", "gov.vn",
+    "co.in", "net.in", "org.in", "ac.in", "edu.in", "gov.in", "res.in",
+    "co.nz", "net.nz", "org.nz", "ac.nz", "govt.nz", "school.nz",
+    "co.za", "org.za", "net.za", "ac.za", "gov.za", "edu.za",
+    "co.id", "or.id", "ac.id", "go.id", "web.id", "sch.id",
+    "co.il", "org.il", "net.il", "ac.il", "gov.il", "muni.il",
+    "com.tr", "org.tr", "net.tr", "gov.tr", "edu.tr", "gen.tr",
+    "com.ar", "net.ar", "org.ar", "gob.ar", "edu.ar",
+    "com.co", "net.co", "org.co", "gov.co", "edu.co",
+    "com.pe", "net.pe", "org.pe", "gob.pe", "edu.pe",
+    "com.ve", "net.ve", "org.ve", "gob.ve", "edu.ve",
+    "com.ec", "net.ec", "org.ec", "gov.ec", "edu.ec",
+    "com.uy", "net.uy", "org.uy", "gub.uy", "edu.uy",
+    "com.py", "net.py", "org.py", "gov.py", "edu.py",
+    "com.bo", "net.bo", "org.bo", "gov.bo", "edu.bo",
+    "com.do", "net.do", "org.do", "gob.do", "edu.do",
+    "com.gt", "net.gt", "org.gt", "gob.gt", "edu.gt",
+    "com.cr", "co.cr", "or.cr", "go.cr", "ed.cr",
+    "com.pa", "net.pa", "org.pa", "gob.pa", "edu.pa",
+    "com.sv", "org.sv", "gob.sv", "edu.sv",
+    "com.ni", "net.ni", "org.ni", "gob.ni", "edu.ni",
+    "com.hn", "net.hn", "org.hn", "gob.hn", "edu.hn",
+    "com.pr", "net.pr", "org.pr", "gov.pr", "edu.pr",
+    "com.ua", "net.ua", "org.ua", "gov.ua", "edu.ua", "in.ua", "kiev.ua",
+    "com.my", "net.my", "org.my", "gov.my", "edu.my",
+    "com.ph", "net.ph", "org.ph", "gov.ph", "edu.ph",
+    "com.pk", "net.pk", "org.pk", "gov.pk", "edu.pk",
+    "com.bd", "net.bd", "org.bd", "gov.bd", "edu.bd",
+    "com.np", "net.np", "org.np", "gov.np", "edu.np",
+    "com.lk", "net.lk", "org.lk", "gov.lk", "edu.lk",
+    "co.th", "or.th", "ac.th", "go.th", "in.th", "mi.th", "net.th",
+    "co.ae", "net.ae", "org.ae", "gov.ae", "ac.ae", "sch.ae",
+    "com.sa", "net.sa", "org.sa", "gov.sa", "edu.sa", "med.sa", "sch.sa",
+    "com.eg", "net.eg", "org.eg", "gov.eg", "edu.eg",
+    "co.ke", "or.ke", "ne.ke", "go.ke", "ac.ke", "sc.ke",
+    "com.ng", "net.ng", "org.ng", "gov.ng", "edu.ng",
+    "co.zw", "org.zw", "gov.zw", "ac.zw",
+    "com.gh", "org.gh", "gov.gh", "edu.gh",
+    "co.tz", "or.tz", "ac.tz", "go.tz",
+    "co.ug", "or.ug", "ac.ug", "go.ug",
+    "co.ma", "net.ma", "org.ma", "gov.ma", "ac.ma",
+    "com.dz", "net.dz", "org.dz", "gov.dz", "edu.dz",
+    "com.tn", "net.tn", "org.tn", "gov.tn", "edu.tn",
+    "com.cu", "net.cu", "org.cu", "gov.cu", "edu.cu",
+    "com.jm", "net.jm", "org.jm", "gov.jm", "edu.jm",
+    "com.bb", "net.bb", "org.bb", "gov.bb", "edu.bb",
+    "com.tt", "net.tt", "org.tt", "gov.tt", "edu.tt",
+    "com.bz", "net.bz", "org.bz", "gov.bz", "edu.bz",
+    "com.vc", "net.vc", "org.vc", "gov.vc", "edu.vc",
+    "com.lc", "net.lc", "org.lc", "gov.lc", "edu.lc",
+    "com.bh", "net.bh", "org.bh", "gov.bh", "edu.bh",
+    "com.qa", "net.qa", "org.qa", "gov.qa", "edu.qa",
+    "com.kw", "net.kw", "org.kw", "gov.kw", "edu.kw",
+    "com.om", "net.om", "org.om", "gov.om", "edu.om",
+    "com.jo", "net.jo", "org.jo", "gov.jo", "edu.jo",
+    "com.lb", "net.lb", "org.lb", "gov.lb", "edu.lb",
+    "com.iq", "net.iq", "org.iq", "gov.iq", "edu.iq",
+    "com.ir", "net.ir", "org.ir", "gov.ir", "ac.ir", "co.ir",
+    "com.af", "net.af", "org.af", "gov.af", "edu.af",
+    "com.kh", "net.kh", "org.kh", "gov.kh", "edu.kh",
+    "com.mm", "net.mm", "org.mm", "gov.mm", "edu.mm",
+    "com.mo", "net.mo", "org.mo", "gov.mo", "edu.mo",
+    "com.bn", "net.bn", "org.bn", "gov.bn", "edu.bn",
+    "com.fj", "net.fj", "org.fj", "gov.fj", "edu.fj",
+    "com.pg", "net.pg", "org.pg", "gov.pg", "edu.pg",
+    "com.ws", "net.ws", "org.ws", "gov.ws", "edu.ws",
+    "com.to", "net.to", "org.to", "gov.to", "edu.to",
+    "com.uz", "net.uz", "org.uz", "gov.uz", "edu.uz",
+    "com.kz", "net.kz", "org.kz", "gov.kz", "edu.kz",
+    "com.kg", "net.kg", "org.kg", "gov.kg", "edu.kg",
+    "com.ge", "net.ge", "org.ge", "gov.ge", "edu.ge",
+    "com.az", "net.az", "org.az", "gov.az", "edu.az",
+    "com.am", "net.am", "org.am", "gov.am", "edu.am",
+    "com.by", "net.by", "org.by", "gov.by", "edu.by",
+    "com.md", "net.md", "org.md", "gov.md", "edu.md",
+    "com.ba", "net.ba", "org.ba", "gov.ba", "edu.ba",
+    "com.mk", "net.mk", "org.mk", "gov.mk", "edu.mk",
+    "com.al", "net.al", "org.al", "gov.al", "edu.al",
+    "com.mt", "net.mt", "org.mt", "gov.mt", "edu.mt",
+    "com.cy", "net.cy", "org.cy", "gov.cy", "ac.cy",
+    "com.gr", "net.gr", "org.gr", "gov.gr", "edu.gr",
+    "com.pt", "org.pt", "gov.pt", "edu.pt",
+    "com.es", "nom.es", "org.es", "gob.es", "edu.es",
+    "com.pl", "net.pl", "org.pl", "gov.pl", "edu.pl",
+    "com.ro", "org.ro", "tm.ro", "nt.ro",
+    "com.sk", "org.sk",
+    "com.hr", "from.hr", "iz.hr",
+    "com.rs", "co.rs", "org.rs", "edu.rs", "gov.rs", "in.rs",
+    "com.bg", "net.bg", "org.bg", "gov.bg", "edu.bg",
+    "com.hu", "org.hu", "gov.hu", "edu.hu",
+    "com.lt", "net.lt", "org.lt", "gov.lt", "edu.lt",
+    "com.lv", "net.lv", "org.lv", "gov.lv", "edu.lv",
+    "com.ee", "net.ee", "org.ee", "gov.ee", "edu.ee",
+    "github.io", "gitlab.io", "pages.dev", "netlify.app", "vercel.app",
+    "appspot.com", "blogspot.com", "herokuapp.com", "azurewebsites.net",
+    "cloudfront.net", "firebaseapp.com", "web.app", "onrender.com",
+    "fly.dev", "workers.dev", "pages.github.io",
   ]);
+  // Common second-level registry categories under two-letter ccTLDs. Used only as a conservative
+  // fallback when a suffix is missing from the set above, so unknown ccTLD suffixes do not collapse
+  // unrelated registrable domains onto the same site.
+  const SECOND_LEVEL_CATEGORIES = new Set([
+    "com", "co", "net", "org", "gov", "gob", "gouv", "edu", "ac", "or", "ne", "go",
+    "mil", "sch", "nom", "res", "ltd", "plc", "asn", "idv", "ind", "web", "info", "biz",
+    "nic", "int", "reg", "per", "med", "tm", "in", "re", "lg", "gr", "ed", "sc",
+  ]);
+  const WILDCARD_PUBLIC_SUFFIXES = new Set(["ck"]);
+  // PSL !www.ck makes "ck" the suffix, so www.ck and its descendants share that registrable site.
+  const PUBLIC_SUFFIX_EXCEPTIONS = new Set(["www.ck"]);
+
+  /** Rough eTLD+1. Not a full Public Suffix List, but covers common multi-part suffixes. */
+  function getRegistrableSite(hostname) {
+    const h = (hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+    if (!h) return "";
+    if (h.includes(":") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(h) || !h.includes(".")) return h;
+    const labels = h.split(".");
+    if (labels.length <= 2) return h;
+    const last = labels[labels.length - 1];
+    const secondLast = labels[labels.length - 2];
+    const lastTwo = `${secondLast}.${last}`;
+    const multiPart =
+      MULTI_PART_PUBLIC_SUFFIXES.has(lastTwo) ||
+      (WILDCARD_PUBLIC_SUFFIXES.has(last) &&
+        labels.length >= 3 &&
+        !PUBLIC_SUFFIX_EXCEPTIONS.has(lastTwo)) ||
+      (last.length === 2 && SECOND_LEVEL_CATEGORIES.has(secondLast));
+    const take = multiPart ? 3 : 2;
+    return labels.slice(-Math.min(labels.length, take)).join(".");
+  }
 
   const ASCII_RE = /^[\x00-\x7f]*$/;
 
@@ -970,7 +1100,10 @@
     } else {
       const labels = parsed.host.split(".");
       const lastTwo = labels.slice(-2).join(".");
-      const isMultiPartSuffix = MULTI_PART_PUBLIC_SUFFIXES.has(lastTwo);
+      const last = labels[labels.length - 1];
+      const isMultiPartSuffix =
+        MULTI_PART_PUBLIC_SUFFIXES.has(lastTwo) ||
+        (last.length === 2 && labels.length >= 2 && SECOND_LEVEL_CATEGORIES.has(labels[labels.length - 2]));
       const apexLabelCount = isMultiPartSuffix ? 3 : 2;
       if (labels.length <= apexLabelCount) {
         nextHost = `*.${parsed.host}`;
@@ -1150,7 +1283,10 @@
 
   function normalizeHealthRecord(raw, now) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-    const at = Number.isFinite(raw.at) && raw.at > 0 ? Math.floor(raw.at) : now || Date.now();
+    const fallbackAt = now || Date.now();
+    const rawAt = Number.isFinite(raw.at) && raw.at > 0 ? Math.floor(raw.at) : fallbackAt;
+    // Future timestamps from content-page reports must not defeat the 7-day prune.
+    const at = Math.min(rawAt, fallbackAt);
     const level = HEALTH_LEVELS.has(raw.level) ? raw.level : "warn";
     const area = HEALTH_AREAS.has(raw.area) ? raw.area : "apply";
     const origin = clampText(stripUrlSecrets(typeof raw.origin === "string" ? raw.origin : ""), 200);
@@ -1580,6 +1716,7 @@
   return {
     isHttpUrl,
     toAsciiHost,
+    getRegistrableSite,
     splitDeepSelector,
     isValidOverrideKey,
     matchesOverrideItem,

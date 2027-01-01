@@ -1725,18 +1725,47 @@
     return s.length > max ? s.slice(0, max) + "…" : s;
   }
 
-  /** Strips query strings and fragments from URLs so tokens in them are not copied. */
+  const DIAG_SKIP_ATTRS = new Set([
+    "value", "nonce", "srcdoc", "integrity", "ping", "srcset", "imagesrcset",
+    "alt", "title", "placeholder", "content", "aria-label", "aria-description", "aria-valuetext",
+  ]);
+  const DIAG_URL_ATTRS = new Set([
+    "href", "src", "action", "formaction", "poster", "cite", "background", "data",
+    "longdesc", "manifest", "profile", "usemap", "xlink:href", "codebase", "classid",
+  ]);
+  const DIAG_SENSITIVE_ATTR_RE =
+    /(?:token|secret|pass(?:word)?|auth|session|cookie|csrf|xsrf|email|phone|user|account|customer|profile|jwt|bearer|credential|api[-_]?key|private[-_]?key|signature|signed|nonce|integrity|ssn)/i;
+
+  function diagStripQuery(value) {
+    const s = String(value || "");
+    const idx = s.search(/[?#]/);
+    return idx === -1 ? s : `${s.slice(0, idx)}?…`;
+  }
+
+  /** Strips query strings and fragments from URLs so tokens in them are not copied. Handles
+   *  scheme-absolute, protocol-relative, root-relative and CSS url(...) references. */
   function diagStripUrl(value) {
-    return String(value || "").replace(/([a-z][a-z0-9+.-]*:\/\/[^\s"')?#]*)[?#][^\s"')]*/gi, "$1?…");
+    let s = String(value || "");
+    if (/^[?#]/.test(s)) return "?…";
+    s = s.replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/gi, (_m, quote, target) => {
+      return `url(${quote}${diagStripQuery(target.trim())}${quote})`;
+    });
+    return s.replace(
+      /(^|[\s=("'])((?:[a-z][a-z0-9+.-]*:|\/\/|\/|\.{1,2}\/)[^\s"'()?#]*)[?#][^\s"'()]*/gi,
+      (_m, before, base) => `${before}${base}?…`
+    );
   }
 
   function diagOpeningTag(el) {
     const parts = [el.tagName.toLowerCase()];
     for (const attr of Array.from(el.attributes || [])) {
       const name = attr.name;
-      if (name === "value" || name.startsWith("on")) continue;
-      if (name.startsWith("data-dark-inverter")) continue;
-      parts.push(`${name}="${diagTrim(diagStripUrl(attr.value), 80)}"`);
+      if (name.startsWith("on") || name.startsWith("data-dark-inverter")) continue;
+      if (DIAG_SKIP_ATTRS.has(name) || DIAG_SENSITIVE_ATTR_RE.test(name)) continue;
+      const clean = DIAG_URL_ATTRS.has(name)
+        ? diagStripQuery(attr.value)
+        : diagStripUrl(attr.value);
+      parts.push(`${name}="${diagTrim(clean, 80)}"`);
       if (parts.length > 12) {
         parts.push("…");
         break;
