@@ -20,6 +20,39 @@ on:
     - cron: '0 0 * * 0'
 
 jobs:
+  test-registrable-sites:
+    name: Test registrable-site boundaries
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Test public-suffix and fallback boundaries
+        run: |
+          node <<'NODE'
+          const test = require("node:test");
+          const assert = require("node:assert/strict");
+          const { getRegistrableSite } = require("./site-matcher.js");
+
+          test("same-site grouping respects multi-label public suffixes", () => {
+            assert.equal(getRegistrableSite("a.example.co.uk"), "example.co.uk");
+            assert.equal(getRegistrableSite("b.example.co.uk"), "example.co.uk");
+            assert.notEqual(getRegistrableSite("example.co.uk"), getRegistrableSite("other.co.uk"));
+          });
+
+          test("wildcard suffixes and the www.ck exception stay isolated", () => {
+            assert.equal(getRegistrableSite("x.foo.ck"), "x.foo.ck");
+            assert.equal(getRegistrableSite("y.foo.ck"), "y.foo.ck");
+            assert.equal(getRegistrableSite("www.ck"), "www.ck");
+            assert.equal(getRegistrableSite("x.www.ck"), "www.ck");
+          });
+
+          test("unknown ccTLD registry categories use the conservative fallback", () => {
+            assert.equal(getRegistrableSite("a.foo.com.zz"), "foo.com.zz");
+            assert.equal(getRegistrableSite("b.foo.com.zz"), "foo.com.zz");
+            assert.notEqual(getRegistrableSite("foo.com.zz"), getRegistrableSite("bar.com.zz"));
+          });
+          NODE
+
   analyze:
     name: Analyze
     runs-on: ubuntu-latest
