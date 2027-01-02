@@ -30,6 +30,8 @@ const UPDATE_BADGE_COLOR = "#b26a00";
 const MAX_CSS_CACHE_ENTRIES = 40;
 const MAX_CSS_BYTES = 1_500_000;
 const CSS_FETCH_TIMEOUT_MS = 5000;
+const MAX_UPDATE_RESPONSE_BYTES = 512_000;
+const INSTALLED_PLAN_SESSION_KEY = "diInstalledPlanKey";
 
 const cssCache = new Map();
 // Opaque handles for extension-transformed cross-origin CSS injected into top frames (origin: "USER").
@@ -135,6 +137,22 @@ let registrationQueue = Promise.resolve();
 // read-modify-write updates.
 let healthWriteQueue = Promise.resolve();
 let overrideStatusQueue = Promise.resolve();
+let updateLogQueue = Promise.resolve();
+
+/**
+ * Serializes every write to `updateLog` and re-reads the current ring inside the queue, so an
+ * in-flight update check cannot re-add entries the user just cleared.
+ */
+function mutateStoredUpdateLog(mutator, extraSet) {
+  const task = updateLogQueue.then(async () => {
+    const { updateLog = [] } = await chrome.storage.local.get("updateLog");
+    const next = mutator(updateLog);
+    await chrome.storage.local.set({ ...(extraSet || {}), updateLog: next });
+    return next;
+  });
+  updateLogQueue = task.then(() => undefined, () => undefined);
+  return task;
+}
 
 function logHealth(record) {
   const now = Date.now();
@@ -287,8 +305,7 @@ function isAllowedReleaseUrl(url) {
   try {
     const parsed = new URL(url);
     return (
-      parsed.protocol === "https:" &&
-      parsed.hostname === "github.com" &&
+      parsed.origin === "https://github.com" &&
       parsed.pathname.startsWith(`/${UPDATE_REPO}/`)
     );
   } catch {
@@ -299,7 +316,7 @@ function isAllowedReleaseUrl(url) {
 let updateCheckInFlight = null;
 
 async function checkForUpdates(force) {
-  const stored = await chrome.storage.local.get(["updateCache", "updateLog"]);
+  const stored = await chrome.storage.local.get("updateCache");
   const cached = stored.updateCache;
   const now = Date.now();
   if (!force && cached && typeof cached.checkedAt === "number" && now - cached.checkedAt < UPDATE_CACHE_MS) {
@@ -325,7 +342,12 @@ async function checkForUpdates(force) {
           cancelResponseBody(res);
           throw new Error(res.status === 403 || res.status === 429 ? "GitHub rate limit reached" : `GitHub returned ${res.status}`);
         }
-        data = await res.json();
+        const text = await readBoundedText(res, MAX_UPDATE_RESPONSE_BYTES, controller);
+        if (text === null) throw new Error("The release response was too large.");
+        data = JSON.parse(text);
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+          throw new Error("GitHub returned an unexpected release payload.");
+        }
       } finally {
         if (timer) clearTimeout(timer);
       }
@@ -358,13 +380,14 @@ async function checkForUpdates(force) {
       };
       logText = `Checked — could not reach GitHub, will retry${detail && detail !== "Failed to fetch" ? ` (${detail})` : ""}`;
     }
-    const updateLog = matcher.appendUpdateLog(stored.updateLog, { at: now, text: logText }, now);
     const availableVersion = result.ok && result.newer && result.latest ? result.latest.version : "";
-    await chrome.storage.local.set({
-      updateCache: result,
-      updateLog,
-      updateAvailableVersion: availableVersion,
-    });
+    await mutateStoredUpdateLog(
+      (updateLog) => matcher.appendUpdateLog(updateLog, { at: now, text: logText }, now),
+      {
+        updateCache: result,
+        updateAvailableVersion: availableVersion,
+      }
+    );
     updateBadgeVersionCache = null;
     await refreshAllBadges();
     return { ok: true, cached: false, ...result };
@@ -419,7 +442,36 @@ async function scheduleUpdateAlarm() {
 // Signature of the registration plan currently installed. Only patterns, excludes and mode decide
 // which script set a site lands in; per-site contrast/detect/tag edits rewrite `darkSites` too and must
 // not unregister/re-register every content script (that would also drop them from open tabs).
+// The key is mirrored in storage.session so a service-worker restart does not force a full re-register
+// on the next settings change. The extension version keeps an updated manifest plan fresh.
 let installedPlanKey = null;
+let installedPlanKeyLoaded = false;
+
+async function getInstalledPlanKey() {
+  if (installedPlanKeyLoaded) return installedPlanKey;
+  installedPlanKeyLoaded = true;
+  if (installedPlanKey === null && chrome.storage.session) {
+    try {
+      const stored = await chrome.storage.session.get(INSTALLED_PLAN_SESSION_KEY);
+      const saved = stored && stored[INSTALLED_PLAN_SESSION_KEY];
+      if (typeof saved === "string") installedPlanKey = saved;
+    } catch {
+      // Session storage unavailable; fall back to the in-memory key.
+    }
+  }
+  return installedPlanKey;
+}
+
+async function setInstalledPlanKey(key) {
+  installedPlanKey = key;
+  installedPlanKeyLoaded = true;
+  if (!chrome.storage.session) return;
+  try {
+    await chrome.storage.session.set({ [INSTALLED_PLAN_SESSION_KEY]: key });
+  } catch {
+    // Best effort: the in-memory key still prevents churn in this worker.
+  }
+}
 
 async function unregisterExistingIds(ids) {
   let existingIds = ids;
@@ -499,9 +551,10 @@ async function syncContentScriptsNow() {
   try {
     const { darkSites = [] } = await chrome.storage.local.get("darkSites");
     const { preloadMatches, conditionalMatches } = matcher.buildRegistrationPlan(darkSites);
-    const planKey = `${preloadMatches.join("\n")}||${conditionalMatches.join("\n")}`;
+    const manifestVersion = chrome.runtime.getManifest().version;
+    const planKey = `${manifestVersion}\n${preloadMatches.join("\n")}||${conditionalMatches.join("\n")}`;
     // The plan also covers narrowing (excludes/port/query → conditional), so comparing is enough.
-    if (planKey === installedPlanKey) return;
+    if (planKey === (await getInstalledPlanKey())) return;
 
     await unregisterExistingIds([
       PRELOAD_SCRIPT_ID,
@@ -558,7 +611,7 @@ async function syncContentScriptsNow() {
         }
       }
     }
-    if (registrationComplete) installedPlanKey = planKey;
+    if (registrationComplete) await setInstalledPlanKey(planKey);
   } catch (err) {
     logHealth({
       level: "error",
@@ -784,10 +837,14 @@ function getRegistrableSite(hostname) {
   return matcher.getRegistrableSite(hostname);
 }
 
-function isCorpAllowed(res, targetUrl, tabUrl) {
-  const corp = res.headers && typeof res.headers.get === "function"
+function getCorpDirective(res) {
+  return res.headers && typeof res.headers.get === "function"
     ? (res.headers.get("cross-origin-resource-policy") || "").trim().toLowerCase()
     : "";
+}
+
+function isCorpDirectiveAllowed(corpValue, targetUrl, tabUrl) {
+  const corp = typeof corpValue === "string" ? corpValue.trim().toLowerCase() : "";
   if (!corp || corp === "cross-origin") return true;
   let targetParsed, tabParsed;
   try {
@@ -806,6 +863,10 @@ function isCorpAllowed(res, targetUrl, tabUrl) {
     );
   }
   return true;
+}
+
+function isCorpAllowed(res, targetUrl, tabUrl) {
+  return isCorpDirectiveAllowed(getCorpDirective(res), targetUrl, tabUrl);
 }
 
 /** Same SSRF guards as fetchExternalStylesheet: http(s) only, no private/loopback targets, redirects
@@ -869,6 +930,11 @@ async function fetchExternalStylesheet(url, tabUrl) {
     if (!isFetchTargetAllowed(cached.finalUrl, tabUrl)) {
       return { ok: false, error: "Blocked redirected stylesheet URL." };
     }
+    // CORP is a response policy evaluated against the requesting tab, not a property of the URL.
+    // Keep the cached entry for allowed tabs, but never hand it to a cross-origin tab it forbids.
+    if (!isCorpDirectiveAllowed(cached.corp, cached.finalUrl, tabUrl)) {
+      return { ok: false, error: "Blocked by Cross-Origin-Resource-Policy." };
+    }
     cssCache.delete(url);
     cssCache.set(url, cached);
     return { ok: true, css: cached.css };
@@ -884,7 +950,8 @@ async function fetchExternalStylesheet(url, tabUrl) {
       cancelResponseBody(res);
       return { ok: false, error: "Stylesheet fetch failed." };
     }
-    if (!isCorpAllowed(res, finalUrl, tabUrl)) {
+    const corp = getCorpDirective(res);
+    if (!isCorpDirectiveAllowed(corp, finalUrl, tabUrl)) {
       cancelResponseBody(res);
       return { ok: false, error: "Blocked by Cross-Origin-Resource-Policy." };
     }
@@ -922,7 +989,7 @@ async function fetchExternalStylesheet(url, tabUrl) {
         const oldestKey = cssCache.keys().next().value;
         cssCache.delete(oldestKey);
       }
-      cssCache.set(url, { css: text, finalUrl });
+      cssCache.set(url, { css: text, finalUrl, corp });
     }
     return { ok: true, css: text };
   } catch (err) {
@@ -1170,14 +1237,14 @@ async function migrateSettings() {
       await chrome.storage.local.remove("autoContrast");
     }
     const manifest = chrome.runtime.getManifest();
-    const { lastRunVersion, updateLog = [] } = await chrome.storage.local.get(["lastRunVersion", "updateLog"]);
+    const { lastRunVersion } = await chrome.storage.local.get("lastRunVersion");
     if (lastRunVersion !== manifest.version) {
-      const nextLog = matcher.appendUpdateLog(
-        updateLog,
-        { at: Date.now(), text: `Installed v${manifest.version}` },
-        Date.now()
+      const now = Date.now();
+      await mutateStoredUpdateLog(
+        (updateLog) =>
+          matcher.appendUpdateLog(updateLog, { at: now, text: `Installed v${manifest.version}` }, now),
+        { lastRunVersion: manifest.version }
       );
-      await chrome.storage.local.set({ lastRunVersion: manifest.version, updateLog: nextLog });
     }
   } catch (err) {
     logHealth({
@@ -1272,14 +1339,20 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   if (changes.darkSites) {
     const prev = changes.darkSites.oldValue;
     const next = changes.darkSites.newValue;
-    const rulesKey = (list) => JSON.stringify(matcher.normalizeSites(list).map((s) => [
+    const normPrev = matcher.normalizeSites(prev);
+    const normNext = matcher.normalizeSites(next);
+    const rulesKey = (list) => JSON.stringify(list.map((s) => [
       s.pattern, s.mode, s.detect, s.contrast, s.excludes, s.includes,
+    ]));
+    const registrationKey = (list) => JSON.stringify(list.map((s) => [
+      s.pattern, s.mode, s.excludes, s.includes,
     ]));
     // Folder/tag edits live in siteMeta now, but guard here too: a write that leaves the rules
     // identical must not re-register content scripts or broadcast a sync to content scripts.
-    if (rulesKey(prev) === rulesKey(next)) {
+    if (rulesKey(normPrev) === rulesKey(normNext)) {
       delete changes.darkSites;
-    } else {
+    } else if (registrationKey(normPrev) !== registrationKey(normNext)) {
+      // Contrast/detect edits still sync tabs below, but the registered script set is unchanged.
       await queueSyncContentScripts();
     }
   }
@@ -1345,6 +1418,11 @@ async function isTabStillOnUrl(tabId, expectedUrl) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!sender || sender.id !== chrome.runtime.id) {
+    sendResponse({ ok: false, error: "Invalid extension sender." });
+    return false;
+  }
+
   if (msg?.type === "health-log") {
     const fromExtensionPage = isExtensionPageSender(sender);
     const pageUrl = fromExtensionPage ? null : getValidatedTopFrameUrl(sender);
@@ -1399,11 +1477,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: false, error: "Only extension pages can dismiss problems." });
       return false;
     }
-    const problem = msg.problem && typeof msg.problem === "object" ? msg.problem : null;
+    const problem = msg.problem && typeof msg.problem === "object" && !Array.isArray(msg.problem) ? msg.problem : null;
     if (!problem) {
       sendResponse({ ok: false, error: "Missing problem details." });
       return false;
     }
+    const kind = problem.kind === "health" || problem.kind === "override-missing" ? problem.kind : "";
+    if (!kind) {
+      sendResponse({ ok: false, error: "Unsupported problem kind." });
+      return false;
+    }
+    const text = (value, max) => (typeof value === "string" ? value.slice(0, max) : "");
+    const target = {
+      at: Number.isFinite(problem.at) ? Math.floor(problem.at) : null,
+      code: text(problem.code, 64),
+      area: text(problem.area, 32),
+      origin: text(problem.origin, 250),
+      path: text(problem.path, 400),
+      selector: text(problem.selector, 512),
+      statusKey: text(problem.statusKey, 512),
+    };
     const afterStatus = overrideStatusQueue;
     const afterHealth = healthWriteQueue;
     const task = afterStatus
@@ -1411,49 +1504,62 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .then(async () => {
         const stored = await chrome.storage.local.get(["healthLog", "overrideStatus"]);
         let nextHealth = Array.isArray(stored.healthLog) ? stored.healthLog : [];
-        if (problem.kind === "health") {
+        let changed = false;
+        if (kind === "health" && target.at !== null) {
           let removed = false;
           nextHealth = nextHealth.filter((record) => {
             if (!record || removed) return true;
             const matches =
-              record.at === problem.at &&
-              record.code === problem.code &&
-              (record.area || "") === (problem.area || "") &&
-              (record.origin || "") === (problem.origin || "") &&
-              (record.path || "") === (problem.path || "") &&
-              (record.selector || "") === (problem.selector || "");
+              record.at === target.at &&
+              record.code === target.code &&
+              (record.area || "") === target.area &&
+              (record.origin || "") === target.origin &&
+              (record.path || "") === target.path &&
+              (record.selector || "") === target.selector;
             if (matches) removed = true;
             return !matches;
           });
+          changed = removed;
         }
 
         const norm = matcher.normalizeOverrideStatus(stored.overrideStatus);
         const nextStatus = {};
         let statusTargetUrl = "";
         if (
-          problem.kind === "health" &&
-          problem.code === "override-not-found" &&
-          problem.selector &&
-          problem.origin
+          kind === "health" &&
+          target.code === "override-not-found" &&
+          target.selector &&
+          /^https?:\/\//i.test(target.origin)
         ) {
-          statusTargetUrl = `${problem.origin}${problem.path || "/"}`;
+          try {
+            const originUrl = new URL(target.origin);
+            if (originUrl.origin === target.origin) {
+              const path = !target.path ? "/" : target.path.startsWith("/") ? target.path : `/${target.path}`;
+              statusTargetUrl = `${target.origin}${path}`;
+            }
+          } catch {
+            // Malformed origin: skip status matching for this record.
+          }
         }
         for (const [key, entry] of Object.entries(norm)) {
           let missing = entry.missing;
           const dismissStatus =
-            problem.selector &&
-            ((problem.kind === "override-missing" && key === problem.statusKey) ||
-              (statusTargetUrl &&
-                matcher.matchesSitePattern(key, statusTargetUrl)));
+            target.selector &&
+            ((kind === "override-missing" && key === target.statusKey) ||
+              (statusTargetUrl && matcher.matchesSitePattern(key, statusTargetUrl)));
           if (dismissStatus) {
-            missing = missing.filter((selector) => selector !== problem.selector);
+            const filtered = missing.filter((selector) => selector !== target.selector);
+            if (filtered.length !== missing.length) {
+              missing = filtered;
+              changed = true;
+            }
           }
           if (entry.matched.length || missing.length) {
             nextStatus[key] = { ...entry, missing };
           }
         }
-        await chrome.storage.local.set({ healthLog: nextHealth, overrideStatus: nextStatus });
-        return { ok: true };
+        if (changed) await chrome.storage.local.set({ healthLog: nextHealth, overrideStatus: nextStatus });
+        return { ok: true, dismissed: changed };
       });
     healthWriteQueue = task.then(() => undefined, () => undefined);
     overrideStatusQueue = healthWriteQueue;
@@ -1469,7 +1575,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: false, error: "Only extension pages can clear the update log." });
       return false;
     }
-    chrome.storage.local.set({ updateLog: [] }).then(
+    mutateStoredUpdateLog(() => []).then(
       () => sendResponse({ ok: true }),
       (err) => sendResponse({ ok: false, error: err?.message || "Failed to clear the update log." })
     );
@@ -1607,12 +1713,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg?.type === "remove-external-css") {
+    const pageUrl = getValidatedTopFrameUrl(sender);
     const tabId = sender?.tab?.id;
-    const handle = typeof msg.handle === "string" ? msg.handle : "";
-    if (sender?.frameId !== 0 || !Number.isInteger(tabId) || !handle) {
+    if (!pageUrl || !Number.isInteger(tabId) || typeof msg.handle !== "string" || !msg.handle || msg.handle.length > 256) {
       sendResponse({ ok: false, error: "Invalid external CSS removal request." });
       return false;
     }
+    const handle = msg.handle;
     (async () => {
       const css = await takeInjectedExternalCss(tabId, handle);
       if (!css) {

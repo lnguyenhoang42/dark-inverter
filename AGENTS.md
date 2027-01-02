@@ -73,7 +73,7 @@ There is no build, lint, or test command.
 - **`dark-inverter-conditional`**: `dark-mode.css` + `CONTENT_JS_FILES`, no preload shield. For wildcard/query/hash/port/IPv6/excluded/`mode: "light"` patterns; `content.js` decides at runtime whether the URL matches.
 - **`dark-inverter-page-hook`**: `page-hook.js` in `world: "MAIN"`. Payload-free notifier for CSSOM mutations (`insertRule`, `replaceSync`, `replace`), `adoptedStyleSheets` assignments/ObservableArray mutators, and `attachShadow`.
 
-`site-matcher.js` `buildRegistrationPlan()` splits patterns across these sets. Registration is serialized through a promise queue, with a per-pattern non-persistent probe fallback if bulk registration fails. To change the content-script file list, edit `CONTENT_JS_FILES` in `background.js`.
+`site-matcher.js` `buildRegistrationPlan()` splits patterns across these sets. Registration is serialized through a promise queue, with a per-pattern non-persistent probe fallback if bulk registration fails. The installed plan key (prefixed with the manifest version) is mirrored in `chrome.storage.session` (`diInstalledPlanKey`) so a worker restart does not force a full re-register; `darkSites` edits that change only `contrast`/`detect`/tags still sync tabs without re-registering scripts. To change the content-script file list, edit `CONTENT_JS_FILES` in `background.js`.
 
 ### Shared modules via globals (load order matters)
 1. `site-matcher.js` → `DarkInverterMatcher`
@@ -110,6 +110,7 @@ There is no build, lint, or test command.
 - Override writes must go through the background `override-mutate` message and shared `site-matcher.js` helpers; do not add direct read-modify-write storage paths, which can overwrite concurrent picker/Options changes. If that message fails in transit (closed port / restarted service worker), reconcile against stored `overrides` instead of reporting failure, and only resend operations that are safe to repeat (`remove` and the enabled toggle); a repeated add/rename/import produces false errors.
 - **`contrastLevel`**: `"off" | "AA" | "AAA" | number` (legacy `autoContrast: false` migrates to `"off"`; default `"AAA"`).
 - **`smartIcons`**: boolean, default `true`.
+- **`updateLog`**: every write (update check, version migration, clear) must go through `mutateStoredUpdateLog()` so an in-flight check cannot re-add entries the user just cleared. GitHub release responses are bounded by `MAX_UPDATE_RESPONSE_BYTES`.
 
 `background.js` listens to `storage.onChanged` to re-register scripts and push `{ type: "sync" }` to tabs.
 
@@ -139,11 +140,12 @@ There is no build, lint, or test command.
 - **`theme-external-css` / `fetch-image` proxies in `background.js`**:
   - Require `sender.frameId === 0` and validate `sender.url` origin against `sender.tab.url` on saved Dynamic/Light-mode sites.
   - Refuse every redirect (`fetchWithoutRedirects`): `redirect: "manual"` yields an opaque `opaqueredirect` with no readable `Location`, so a hop can never be vetted before it is sent, and `follow` would send it first (blind SSRF).
-  - Honor `Cross-Origin-Resource-Policy` (`same-origin` / `same-site`). `same-site` compares `matcher.getRegistrableSite()` from `site-matcher.js` (expanded multi-part suffix set plus a conservative ccTLD-category fallback). Do not reintroduce a duplicate suffix list in `background.js`.
+  - Honor `Cross-Origin-Resource-Policy` (`same-origin` / `same-site`) on every fetch *and* on `cssCache` hits (re-evaluate the cached CORP directive against the requesting tab; never treat it as a URL property). `same-site` compares `matcher.getRegistrableSite()` from `site-matcher.js` (expanded multi-part suffix set plus a conservative ccTLD-category fallback). Do not reintroduce a duplicate suffix list in `background.js`.
   - Block loopback, private, link-local, multicast, and reserved IPv4/IPv6 ranges (including Teredo, deprecated site-local `fec0::/10`, benchmark/doc ranges), trailing-dot hosts (`localhost.`), `.local`/`.internal`, LAN suffixes (`.lan`, `.home.arpa`, `.localdomain`, `.intranet`, `.corp`, `.home`, `.private`), single-label intranet hostnames, embedded IPv4 DNS labels, known wildcard/rebinding DNS suffixes (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, etc.), and cross-host cloud metadata endpoints even from private tabs. Browser fetch cannot resolve/check arbitrary custom DNS answers; do not weaken these guards.
   - Cross-origin stylesheet text must never enter the content script or page-readable DOM (`<style>`, adopted sheets, attributes); fetch, transform, and inject it inside `background.js` via `chrome.scripting.insertCSS` (`origin: "USER"`), returning only an opaque handle.
   - Never serve or cache private/loopback CSS across public tabs (`cssCache` checks `finalUrl` and skips caching/reads for private tabs).
   - Use `credentials: "omit"`, strict MIME checks, streamed byte caps, and cancel response bodies on early returns.
+- **Message senders**: `background.js` and `content.js` reject runtime messages whose `sender.id !== chrome.runtime.id` before dispatch. Extension-only handlers additionally use `isExtensionPageSender`, and page handlers validate the top-frame URL; keep those checks on new messages and validate payload shapes.
 - **Pattern validation**: iterative glob, no regex backtracking; rejects `sub.*.com` and invalid IPv4 octets; supports bracketed IPv6 hosts.
 - **`tabs.onUpdated`**: clears navigation-scoped state (`syncedTabUrls`, injected external CSS handles including session mirrors) synchronously before any await on `status === "loading"` so a new document's `document_start` requests are not dropped; ignores unrelated changeInfo events.
 - `site-matcher.js` caches normalized site arrays by identity. Treat arrays passed to its matching helpers as immutable; create a new array for storage updates rather than mutating a cached array in place.

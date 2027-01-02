@@ -2038,7 +2038,8 @@
     };
   }
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (!sender || sender.id !== chrome.runtime.id) return false;
     if (msg?.type === "page-state") {
       sendResponse(getPageState());
       return false;
