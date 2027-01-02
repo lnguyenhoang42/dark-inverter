@@ -245,44 +245,64 @@ async function pruneOverrideStatusNow(operation, key, selector, itemOrPatch) {
     const { overrideStatus = {} } = await chrome.storage.local.get("overrideStatus");
     const status = matcher.normalizeOverrideStatus(overrideStatus);
     let changed = false;
-    const drop = (list) => list.filter((s) => s !== selector);
-    for (const entry of Object.values(status)) {
-      if (operation === "remove") {
-        const m = drop(entry.matched);
-        const x = drop(entry.missing);
-        if (m.length !== entry.matched.length || x.length !== entry.missing.length) {
-          entry.matched = m;
-          entry.missing = x;
-          changed = true;
-        }
-      } else if (operation === "update" && itemOrPatch && typeof itemOrPatch.selector === "string" && itemOrPatch.selector !== selector) {
-        const swap = (list) => list.map((s) => (s === selector ? itemOrPatch.selector : s));
-        entry.matched = swap(entry.matched);
-        entry.missing = swap(entry.missing);
+    const target = typeof selector === "string" ? selector.trim() : "";
+    if (operation === "clear") {
+      if (status[key]) {
+        delete status[key];
         changed = true;
-      } else if (operation === "scope") {
-        const m = drop(entry.matched);
-        const x = drop(entry.missing);
-        if (m.length !== entry.matched.length || x.length !== entry.missing.length) {
-          entry.matched = m;
-          entry.missing = x;
+      }
+    } else {
+      const entry = status[key];
+      const renamedTo =
+        operation === "update" && itemOrPatch && typeof itemOrPatch.selector === "string"
+          ? itemOrPatch.selector.trim()
+          : "";
+      // Status belongs to the override key it was reported for. Only touch that key, so editing
+      // one site's override cannot drop or rename the same selector's status on another site.
+      // A renamed selector has not been checked under its new name yet, so drop its old status
+      // instead of copying a stale match/miss verdict onto the renamed selector.
+      const shouldDrop =
+        operation === "remove" ||
+        operation === "scope" ||
+        (operation === "update" && Boolean(renamedTo) && renamedTo !== target);
+      if (entry && shouldDrop) {
+        const matched = entry.matched.filter((s) => s !== target);
+        const missing = entry.missing.filter((s) => s !== target);
+        if (matched.length !== entry.matched.length || missing.length !== entry.missing.length) {
+          entry.matched = matched;
+          entry.missing = missing;
           changed = true;
         }
       }
-    }
-    if (operation === "clear" && status[key]) {
-      delete status[key];
-      changed = true;
+      if (entry && (!entry.matched.length && !entry.missing.length)) {
+        delete status[key];
+        changed = true;
+      }
     }
     if (operation === "scope") {
       for (const statusKey of Object.keys(status)) {
-        if (!status[statusKey].matched.length && !status[statusKey].missing.length) delete status[statusKey];
+        if (!status[statusKey].matched.length && !status[statusKey].missing.length) {
+          delete status[statusKey];
+          changed = true;
+        }
       }
     }
     if (changed) await chrome.storage.local.set({ overrideStatus: status });
   } catch {
     // Best effort.
   }
+}
+
+/**
+ * Matches an override-status key against a stored health-record origin+path. Health records strip
+ * query/hash (they can carry tokens), so an override scoped with ?query or #hash cannot be matched
+ * literally; compare its base pattern instead.
+ */
+function matchesOverrideStatusKey(key, baseUrl) {
+  if (matcher.matchesSitePattern(key, baseUrl)) return true;
+  const parsed = matcher.parseSitePattern(key);
+  if (!parsed || !parsed.ok || (!parsed.query && !parsed.hash)) return false;
+  return matcher.matchesSitePattern({ ...parsed, query: "", hash: "" }, baseUrl);
 }
 
 function compareVersions(a, b) {
@@ -380,7 +400,9 @@ async function checkForUpdates(force) {
       };
       logText = `Checked — could not reach GitHub, will retry${detail && detail !== "Failed to fetch" ? ` (${detail})` : ""}`;
     }
-    const availableVersion = result.ok && result.newer && result.latest ? result.latest.version : "";
+    // Keep the cached update badge through a failed check when the known latest release is still
+    // newer than the installed version; only clear it once that is no longer true.
+    const availableVersion = result.newer && result.latest ? result.latest.version : "";
     await mutateStoredUpdateLog(
       (updateLog) => matcher.appendUpdateLog(updateLog, { at: now, text: logText }, now),
       {
@@ -647,6 +669,47 @@ const PRIVATE_DNS_WILDCARD_SUFFIXES = [
   "rebind.it",
 ];
 
+/** Parses a full or compressed IPv6 literal (with optional brackets/dotted IPv4 tail) into 8 hextets. */
+function parseIpv6Hextets(host) {
+  let s = String(host || "").toLowerCase();
+  if (s.startsWith("[") && s.endsWith("]")) s = s.slice(1, -1);
+  if (!s.includes(":")) return null;
+  if (s.includes(".")) {
+    const lastColon = s.lastIndexOf(":");
+    if (lastColon === -1) return null;
+    const octets = s.slice(lastColon + 1).split(".");
+    if (octets.length !== 4) return null;
+    const nums = octets.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : NaN));
+    if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hi = ((nums[0] << 8) | nums[1]).toString(16);
+    const lo = ((nums[2] << 8) | nums[3]).toString(16);
+    s = `${s.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const parseGroups = (part) => {
+    if (!part) return [];
+    const pieces = part.split(":");
+    if (pieces.length > 8) return null;
+    const groups = [];
+    for (const piece of pieces) {
+      if (!/^[0-9a-f]{1,4}$/.test(piece)) return null;
+      groups.push(parseInt(piece, 16));
+    }
+    return groups;
+  };
+  if (halves.length === 1) {
+    const groups = parseGroups(halves[0]);
+    return groups && groups.length === 8 ? groups : null;
+  }
+  const left = parseGroups(halves[0]);
+  const right = parseGroups(halves[1]);
+  if (!left || !right) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return left.concat(new Array(missing).fill(0), right);
+}
+
 function isPrivateOrLoopbackHost(hostname) {
   if (!hostname) return true;
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
@@ -675,10 +738,25 @@ function isPrivateOrLoopbackHost(hostname) {
       }
     }
   }
-  // IPv6 special-use / non-global ranges (loopback, unspecified, IPv4-mapped/compatible, link-local,
-  // site-local, unique-local, multicast, NAT64 well-known, 6to4, Teredo, benchmark/doc, discard)
+  // IPv6 special-use / non-global ranges (reserved 0000::/8 incl. loopback, unspecified,
+  // IPv4-mapped/compatible and NAT64; discard 0100::/64; IETF protocol assignments 2001::/23 incl.
+  // Teredo/ORCHID/benchmarking; documentation 2001:db8::/32 and 3fff::/20; 6to4; SRv6 5f00::/16;
+  // unique-local; link-local + deprecated site-local; multicast). Parse hextets instead of string
+  // prefixes so non-canonical/expanded forms cannot slip past.
   if (h.includes(":")) {
-    if (/^(?:fe[89a-f][0-9a-f]|f[cd][0-9a-f]{2}|ff[0-9a-f]{2}|::|64:ff9b:|2002:|2001:(?:0|2|10|20|db8):|2001::|100::)/i.test(h)) {
+    const g = parseIpv6Hextets(h);
+    if (!g) return true;
+    if (
+      g[0] <= 0x00ff ||
+      (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) ||
+      (g[0] === 0x2001 && ((g[1] & 0xfe00) === 0 || g[1] === 0x0db8)) ||
+      g[0] === 0x2002 ||
+      (g[0] === 0x3fff && (g[1] & 0xf000) === 0) ||
+      g[0] === 0x5f00 ||
+      (g[0] & 0xfe00) === 0xfc00 ||
+      (g[0] & 0xff80) === 0xfe80 ||
+      (g[0] & 0xff00) === 0xff00
+    ) {
       return true;
     }
     return false;
@@ -1546,7 +1624,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const dismissStatus =
             target.selector &&
             ((kind === "override-missing" && key === target.statusKey) ||
-              (statusTargetUrl && matcher.matchesSitePattern(key, statusTargetUrl)));
+              (statusTargetUrl && matchesOverrideStatusKey(key, statusTargetUrl)));
           if (dismissStatus) {
             const filtered = missing.filter((selector) => selector !== target.selector);
             if (filtered.length !== missing.length) {

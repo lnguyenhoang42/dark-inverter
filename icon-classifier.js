@@ -33,6 +33,8 @@
   const MAX_CONCURRENT = 4;
   const MAX_IMAGE_BYTES = 512000;
   const MAX_VERDICTS = 600;
+  const CACHE_KEY_MAX_URL = 512;
+  const FETCH_TIMEOUT_MS = 5000;
   const URL_DENYLIST = /avatar|photo|flag|emoji/i;
   const CANDIDATE_SELECTOR =
     'img, [class*="icon" i], [class*="logo" i], [class*="sprite" i], [style*="url("]';
@@ -193,6 +195,23 @@
       return btoa(bin);
     }
     return btoa(unescape(encodeURIComponent(str)));
+  }
+
+  /**
+   * Compact cache key so long URLs (data: URLs can reach ~700 KB) do not pin hundreds of MB in the
+   * verdict map. FNV-style 64-bit pair over the full URL keeps collision odds negligible for 600 entries.
+   */
+  function cacheKeyForUrl(url) {
+    if (typeof url !== "string") return "";
+    if (url.length <= CACHE_KEY_MAX_URL) return url;
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < url.length; i++) {
+      const c = url.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193);
+      h2 = Math.imul(h2 ^ c, 0x85ebca6b);
+    }
+    return `#${url.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
   }
 
   /** Parses a data:image/... URL into { ok, type, data(base64) } without any network or DOM use. */
@@ -505,8 +524,14 @@
 
     async function fetchSameOriginImage(url) {
       if (typeof fetch !== "function") return null;
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS) : null;
       try {
-        const res = await fetch(url, { credentials: "omit", redirect: "manual" });
+        const res = await fetch(url, {
+          credentials: "omit",
+          redirect: "manual",
+          signal: controller ? controller.signal : undefined,
+        });
         if (!res || !res.ok || res.type === "opaqueredirect") {
           cancelImageResponse(res);
           return null;
@@ -563,6 +588,8 @@
         return { ok: true, type, data: btoa(bin) };
       } catch {
         return null;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     }
 
@@ -654,7 +681,7 @@
       runLater(() => {
         if (!enabled || gen !== generation) return;
         for (const { el, url } of collect(root)) {
-          const job = { el, url, key: `${theme}|${url}`, gen };
+          const job = { el, url, key: `${theme}|${cacheKeyForUrl(url)}`, gen };
           if (queueOnce(job)) queue.push(job);
         }
         pump();
@@ -676,6 +703,7 @@
     ICON_ATTR,
     classifyPixels,
     classifySvgText,
+    cacheKeyForUrl,
     readDataUrl,
     singleBackgroundUrl,
     createIconClassifier,
