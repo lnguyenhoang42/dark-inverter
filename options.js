@@ -4035,7 +4035,7 @@
       });
       if (!res || !res.ok) throw new Error((res && res.error) || "No response from the background service worker.");
       await refreshAll();
-      showProblemsStatus("Dismissed that problem.");
+      showProblemsStatus(res.dismissed === false ? "That problem is no longer listed." : "Dismissed that problem.");
     } catch (err) {
       showProblemsStatus(`Could not dismiss the problem: ${(err && err.message) || err}`, true);
     }
